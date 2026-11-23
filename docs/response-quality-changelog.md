@@ -1942,3 +1942,15 @@ Comparison: `{"verdict": "FAIL", "reasons": [], "quality_regressions": ["followu
   migration, invalidation or service restart. Rollback removes the runner,
   synthetic catalog, harness tests and their documentation only.
 - Instructions: [support-judgment challenge](testing/SUPPORT_JUDGMENT_CHALLENGE.md).
+
+## 2026-11-23 — claim audit instrumentation (no response behavior change)
+
+Rechecks and latest-label writes previously discarded prior states. Added
+forward-only owner audit events, citation snapshots and preservation of existing
+stage timings; see [claim audit history](claim-audit-history.md). No retrieval,
+ranking, prompt, model, fallback, retry or timeout policy changes. This does not
+claim improved answer quality. Synthetic history regressions failed before the
+implementation. Paired answer-quality and real-model generation gates do not
+apply to this instrumentation-only scope and were not run. Deployment is pending;
+rollback to the prior binary leaves additive audit tables intact. Historical
+attempts, automatic acceptance and cross-pipeline provenance remain unknown.
