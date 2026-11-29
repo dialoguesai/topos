@@ -9,6 +9,14 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Added
+- **Support-judgment regression diagnostics.** `[O]` A public synthetic challenge
+  checks whether the answer support judge distinguishes record dates from event
+  dates, required actions from completed actions, and facts attached to different
+  records. The opt-in local-model runner preserves verdicts and errors separately;
+  hermetic public tests cover its fixtures and accounting. This adds diagnostic
+  coverage, not a change to answer generation, grants, or the support prompt.
+
 ## [1.5.60] — 2026-11-24
 
 ### Changed
