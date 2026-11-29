@@ -1917,3 +1917,28 @@ Comparison: `{"verdict": "FAIL", "reasons": [], "quality_regressions": ["followu
   - Found and not fixed: this store has no ChatGPT message after 4 Nov although ChatGPT pages were visited on each of the 14 days after it. That is capture, not query.
 - Deployment: none. Changes sit uncommitted in `worktrees/node-day-window` and `worktrees/app-day-window`.
 - Rollback: revert the two rule blocks in `scopeRoutingRules.ts` and the `AI_COUNTERPART` line in `workEvidence.ts`; on the node, remove the `time_phrases` calls from `planner.py`, the `time_range` argument from `_route_canonical_rows` and the two recall patterns from `is_dated_activity_query`. The adapter arguments are optional and inert when unused.
+
+### Support-judgment diagnostic coverage — public product integration
+
+- Failure investigated: a syntactically valid positive support verdict can still
+  assign a record timestamp to an event or treat a requirement as an executed
+  action. This integration adds measurement coverage; it does not fix or relax
+  production answer behavior.
+- Method/families: 16 public synthetic scenarios, paired acceptable/unacceptable
+  claims, sparse/cluttered cited evidence and three repeats. Date, action-status
+  and record-binding cases include attribution, injection, negative-answer and
+  relevance controls. The opt-in runner uses the existing pinned judge, parser,
+  schema and time budget. No real owner evidence is included.
+- Verification: public hermetic tests validate the catalog, balanced pairs,
+  unavailable-verdict accounting, oracle exclusion and process-local adapter
+  restoration. Public CI runs them without model/network access. Live semantic
+  verdicts remain an explicit opt-in diagnostic, not a fake transport success.
+- Limits: this is claim-level judgment measurement, not final-answer quality or
+  end-to-end retrieval. No production prompt, ranking, grants or model settings
+  change, so it establishes no behavioral improvement and waives no existing
+  response-quality failure. Future behavioral changes still require the complete
+  offline and real-model before/after gates.
+- Deployment: diagnostic tooling and tests queued in Unreleased, lane O. No
+  migration, invalidation or service restart. Rollback removes the runner,
+  synthetic catalog, harness tests and their documentation only.
+- Instructions: [support-judgment challenge](testing/SUPPORT_JUDGMENT_CHALLENGE.md).
