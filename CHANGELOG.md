@@ -9,6 +9,19 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.61] — 2026-11-30
+
+### Added
+- **Owner-only claim audit history.** `[S1]` Record future verification attempts,
+  Calibrate label actions, dismissals and skips, plus evidence-reference snapshots.
+  Migration 92 creates the metadata tables without backfilling history. Erasing
+  a record removes its history and incoming evidence references.
+
+### Fixed
+- **Failed verifier stage timing.** `[O]` Preserve elapsed reader, retrieval and
+  judge timings when a stage fails, so audits can distinguish where a check spent
+  its budget. Verification decisions, models and timeouts are unchanged.
+
 ### Added
 - **Support-judgment regression diagnostics.** `[O]` A public synthetic challenge
   checks whether the answer support judge distinguishes record dates from event

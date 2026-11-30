@@ -1954,3 +1954,22 @@ implementation. Paired answer-quality and real-model generation gates do not
 apply to this instrumentation-only scope and were not run. Deployment is pending;
 rollback to the prior binary leaves additive audit tables intact. Historical
 attempts, automatic acceptance and cross-pipeline provenance remain unknown.
+
+
+## 2026-11-30 — claim audit release integration (measurement only)
+
+Failed verifier stages previously omitted their elapsed time. Two regressions
+failed before this correction and now pass. Reader/retrieval/judge timings are
+preserved in failure paths without changing prompts, schemas, model selection,
+deadlines, evidence rules or successful decision behavior. Migration 92 creates
+forward-only event/edge tables on upgrade without backfill; two migration tests
+cover empty installation and preservation of existing history. The focused
+verification, audit, inbound, owner-door and calibration suite passes 467 tests;
+the migration/history suite passes 10.
+
+A separate effort-bounded reader experiment is excluded from this release: its
+real-model replay still timed out and did not improve the 18-case acceptance
+total. No live-service or accuracy improvement is claimed. Release validation
+and deployment are pending. Rollback includes the additive migration guard;
+use the standard upgrade backup/downgrade procedure rather than opening a newer
+schema with an older node.

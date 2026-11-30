@@ -61,3 +61,10 @@ erasure and rollback. No live data was rechecked and no model was called.
 This is persistence/measurement work, not a response-quality behavior change;
 paired answer-quality/live-model gates are not claimed. Full release CI and
 exact-tree sharing gates remain required before release.
+
+
+Release installation registers migration 92 (`truth_audit_v1`). It creates the
+two empty audit tables at upgrade and preserves rows already created by the
+lazy runtime initializer. It does not reconstruct historical events. Failed
+reader/retrieval/judge calls now retain their observed elapsed stage time; a
+failed request does not invent a zero for stages that never ran.
