@@ -1389,3 +1389,22 @@ def test_a_plan_keeps_its_window(monkeypatch):
     plan, did = claim(kind=v2.INTENTION, date_from="2026-10-09", date_to="2026-10-09"), claim()
     got, undated = v2.dated_by_words([plan, did], v2.ClaimRequest(statement=SENTENCE))
     assert got[0] is plan and (got[1].date_from, got[1].date_to) == ("", "") and undated == 1
+
+
+def test_failed_reader_keeps_elapsed_stage_time():
+    out = run([], FakeChat(fail=True), effort="low")
+    assert out["verdict"] == "unable"
+    assert "read" in out["timings_ms"]
+    assert 0 <= out["timings_ms"]["read"] <= out["timings_ms"]["total"]
+
+
+def test_failed_judge_keeps_elapsed_stage_time():
+    class FailedJudge(FakeChat):
+        def __call__(self, system, user, schema, timeout, usage):
+            if "claims" in schema.get("properties", {}):
+                return read_reply()
+            raise ModelUnavailable("TimeoutError")
+    out = run([rec(1, "authored")], FailedJudge(), effort="low")
+    assert out["verdict"] == "unable"
+    assert "judge" in out["timings_ms"]
+    assert 0 <= out["timings_ms"]["judge"] <= out["timings_ms"]["total"]

@@ -119,14 +119,15 @@ def test_a_damaged_stored_value_never_switches_the_lane_on_or_widens_it():
 
 
 # --- lazy tables ------------------------------------------------------------------------------------------------------
-def test_tables_are_created_on_first_write_without_a_migration(node):
+def test_tables_are_created_on_first_write_without_changing_migration_ledger(node):
+    migrations_before = node.conn.execute("SELECT * FROM wiki_schema_migrations ORDER BY migration_id").fetchall()
     assert not store.tables_present(node.conn)
     record = {"table": "journal_entries", "record_id": "j1", "source": "journal", "owner": True}
     row = lane.check_row(record, supported(), model="local:test")
     assert store.record_check(node.conn, row)
     assert store.tables_present(node.conn)
     assert store.record_check(node.conn, row) is None  # one check per record
-    assert not node.conn.execute("SELECT 1 FROM wiki_schema_migrations WHERE migration_id LIKE '%truth%'").fetchone()
+    assert node.conn.execute("SELECT * FROM wiki_schema_migrations ORDER BY migration_id").fetchall() == migrations_before
 
 
 # --- the hook ---------------------------------------------------------------------------------------------------------

@@ -12,6 +12,7 @@ from typing import Callable, List, Optional
 
 import sqlite3
 
+from .truth_audit_v1 import MIGRATION_ID as TRUTH_AUDIT_V1_ID, apply_truth_audit_v1_up
 from .calibration_answers_v1 import (
     MIGRATION_ID as CALIBRATION_ANSWERS_V1_ID,
     apply_calibration_answers_v1_up,
@@ -516,6 +517,7 @@ MIGRATIONS: List[MigrationSpec] = [
     # journal_entries, owner-only (DISCLOSURE_RULES DR-77). Additive, PRAGMA-guarded, reads no row; always_run like
     # the other journal column steps (26-30) because journal_entries can appear after this step first ran.
     _spec(91, JOURNAL_COORDINATES_V1_ID, apply_journal_entries_coordinates_v1_up, always_run=True),
+    _spec(92, TRUTH_AUDIT_V1_ID, apply_truth_audit_v1_up),
 ]
 
 

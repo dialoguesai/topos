@@ -1238,14 +1238,16 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
     out["stages"]["gate"] = "passed"
     try:
         t = time.perf_counter()
-        stored = isinstance(req.reading, dict) and bool(req.reading.get("claims"))
-        if stored:  # a re-check: the claims the reader made of this utterance once, and no reader call
-            category = req.reading.get("category") if req.reading.get("category") in CATEGORIES else "did"
-            claims = [c for c in (_claim_from(x, req.statement) for x in list(req.reading["claims"])[:MAX_CLAIMS]) if c]
-            why = None if claims else "too_vague"
-        else:
-            category, claims, why = await to_thread(read_claims, req, chat, usage, min(read_cap, left()))
-        out["timings_ms"]["read"] = round((time.perf_counter() - t) * 1000, 1)
+        try:
+            stored = isinstance(req.reading, dict) and bool(req.reading.get("claims"))
+            if stored:  # a re-check: the claims the reader made of this utterance once, and no reader call
+                category = req.reading.get("category") if req.reading.get("category") in CATEGORIES else "did"
+                claims = [c for c in (_claim_from(x, req.statement) for x in list(req.reading["claims"])[:MAX_CLAIMS]) if c]
+                why = None if claims else "too_vague"
+            else:
+                category, claims, why = await to_thread(read_claims, req, chat, usage, min(read_cap, left()))
+        finally:
+            out["timings_ms"]["read"] = round((time.perf_counter() - t) * 1000, 1)
         out["category"] = category
         # The reading is on the answer from here on, deadline or not, so the lane can store it and never read twice.
         out["reading"] = {"category": category, "claims": [claim_dict(c) for c in claims]}
@@ -1262,8 +1264,11 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
         said = conversation_time(req.said_at)  # the reader's date and the centre of the same-thread window
         now = conversation_time(req.as_of) if req.as_of else said  # the evidence cutoff
 
+        attempted_timings: List[Dict[str, float]] = []
+
         async def check(claim: Claim) -> Dict[str, Any]:
             r: Dict[str, Any] = {**as_dict(claim), "verdict": None, "reason": None, "evidence": [], "stages": {}, "timings_ms": {}}
+            attempted_timings.append(r["timings_ms"])
             if claim.kind == INTENTION:
                 due = due_instant(claim, req.said_at)
                 if due is None:
@@ -1292,12 +1297,14 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
                     counts["excluded_refs"] = occurrence_refs(conn, claim_key(category, claim), claim.polarity, own=req.source_ref)
                 return found, counts
 
-            records, stats = await gather_in_worker(gather_all)
-            excluded = list(req.exclude_refs or []) + list(stats.pop("excluded_refs", None) or [])
-            stats["excluded_occurrences"] = len(excluded)
-            evidence, dropped = select_evidence(records, req.statement, claim, now, source_ref=req.source_ref,
-                                                conversation_id=req.conversation_id, exclude_refs=excluded, said_at=said)
-            r["timings_ms"]["retrieve"] = round((time.perf_counter() - t) * 1000, 1)
+            try:
+                records, stats = await gather_in_worker(gather_all)
+                excluded = list(req.exclude_refs or []) + list(stats.pop("excluded_refs", None) or [])
+                stats["excluded_occurrences"] = len(excluded)
+                evidence, dropped = select_evidence(records, req.statement, claim, now, source_ref=req.source_ref,
+                                                    conversation_id=req.conversation_id, exclude_refs=excluded, said_at=said)
+            finally:
+                r["timings_ms"]["retrieve"] = round((time.perf_counter() - t) * 1000, 1)
             r["stages"]["retrieve"] = {**stats, **{f"dropped_{k}": v for k, v in dropped.items()}, "shown": len(evidence)}
             if not evidence:
                 return {**r, "verdict": "no_evidence", "reason": "no_records"}
@@ -1305,8 +1312,10 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
                 return {**r, "verdict": "unable", "reason": "deadline"}
             t = time.perf_counter()
             contra = category in CONTRADICTION_CATEGORIES
-            verdict = await to_thread(judge, claim, evidence, judges or chat, usage, left(), effort["orders"], effort["tiebreak"], contra)
-            r["timings_ms"]["judge"] = round((time.perf_counter() - t) * 1000, 1)
+            try:
+                verdict = await to_thread(judge, claim, evidence, judges or chat, usage, left(), effort["orders"], effort["tiebreak"], contra)
+            finally:
+                r["timings_ms"]["judge"] = round((time.perf_counter() - t) * 1000, 1)
             r["stages"]["judge"] = {"agreed": verdict["agreed"], "tiebroken": verdict["tiebroken"], "rejections": verdict["rejections"],
                                     "judges": verdict.get("judges", 1), "judges_failed": verdict.get("judges_failed", 0), "orders": effort["orders"]}
             cited, agreed = set(verdict["cites"]), set(verdict["agreed_ns"])
@@ -1327,10 +1336,18 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
             return {**r, "verdict": "supported" if cited else "no_evidence", "reason": None if cited else verdict["reason"]}
 
         t = time.perf_counter()
-        results = await asyncio.gather(*(check(c) for c in claims))
-        out["timings_ms"]["retrieve"] = max(r["timings_ms"].get("retrieve", 0) for r in results)
-        out["timings_ms"]["judge"] = max(r["timings_ms"].get("judge", 0) for r in results)
-        out["timings_ms"]["check"] = round((time.perf_counter() - t) * 1000, 1)
+        try:
+            results = await asyncio.gather(*(check(c) for c in claims))
+        finally:
+            # Preserve observed stage durations on failure; an unrun stage remains unknown.
+            for stage in ("retrieve", "judge"):
+                measured = [times[stage] for times in attempted_timings if stage in times]
+                if measured:
+                    out["timings_ms"][stage] = max(measured)
+            out["timings_ms"]["check"] = round((time.perf_counter() - t) * 1000, 1)
+        # Retain the successful response's existing zero-for-unrun-stage contract.
+        out["timings_ms"].setdefault("retrieve", 0)
+        out["timings_ms"].setdefault("judge", 0)
         out["claims"] = [{k: v for k, v in r.items() if k not in ("evidence", "stages", "timings_ms")} for r in results]
         lead = next((r for r in results if r["verdict"] == "supported"),
                     next((r for r in results if r["verdict"] == "contradicted"), results[0]))

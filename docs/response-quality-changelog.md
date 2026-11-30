@@ -1942,3 +1942,51 @@ Comparison: `{"verdict": "FAIL", "reasons": [], "quality_regressions": ["followu
   migration, invalidation or service restart. Rollback removes the runner,
   synthetic catalog, harness tests and their documentation only.
 - Instructions: [support-judgment challenge](testing/SUPPORT_JUDGMENT_CHALLENGE.md).
+
+## 2026-11-23 — claim audit instrumentation (no response behavior change)
+
+Rechecks and latest-label writes previously discarded prior states. Added
+forward-only owner audit events, citation snapshots and preservation of existing
+stage timings; see [claim audit history](claim-audit-history.md). No retrieval,
+ranking, prompt, model, fallback, retry or timeout policy changes. This does not
+claim improved answer quality. Synthetic history regressions failed before the
+implementation. Paired answer-quality and real-model generation gates do not
+apply to this instrumentation-only scope and were not run. Deployment is pending;
+rollback to the prior binary leaves additive audit tables intact. Historical
+attempts, automatic acceptance and cross-pipeline provenance remain unknown.
+
+
+## 2026-11-30 — claim audit release integration (measurement only)
+
+Failed verifier stages previously omitted their elapsed time. Two regressions
+failed before this correction and now pass. Reader/retrieval/judge timings are
+preserved in failure paths without changing prompts, schemas, model selection,
+deadlines, evidence rules or successful decision behavior. Migration 92 creates
+forward-only event/edge tables on upgrade without backfill; two migration tests
+cover empty installation and preservation of existing history. The focused
+verification, audit, inbound, owner-door and calibration suite passes 467 tests;
+the migration/history suite passes 10.
+
+A separate effort-bounded reader experiment is excluded from this release: its
+real-model replay still timed out and did not improve the 18-case acceptance
+total. No live-service or accuracy improvement is claimed. Release validation
+and deployment are pending. Rollback includes the additive migration guard;
+use the standard upgrade backup/downgrade procedure rather than opening a newer
+schema with an older node.
+
+## 2026-11-30 — grantee topic clusters stay inside the scope's sources (disclosure filter)
+
+Topic clusters for a grantee on the scope `query` door were picked by dimension
+label alone, so a cluster whose members all came from sources outside the grant
+could lend its label and size to that grantee's answer. A grantee now receives
+a cluster only when its recorded `source_mix` is non-empty and inside the
+scope's `default_source_ids` (DR-75); a scope that grants `topic_clusters`
+itself and every owner path are unchanged. This removes context from some
+grantee answers by design and does not claim better answer quality. Four leak
+regressions in `tests/query/test_topic_cluster_stays_inside_the_scope_sources.py`
+failed before the change. The 123 cluster-touching test files pass on the
+merged tree (3,343 passed, 18 skipped, 3 xfailed). The paired response-quality
+regression gate and the real-model companion gate were NOT run: the change was
+written on 12 Nov 2026 without a pre-change baseline, so no before/after
+comparison exists and none is reconstructed here. Not checked against a live
+share. Rollback is a code revert; no migration or invalidation.
