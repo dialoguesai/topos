@@ -1510,6 +1510,84 @@
       ]
     },
     {
+      "version": "1.5.51",
+      "summary": "The owner can add a fact pack of their own from a file with topos-node packs add, confirmed on a terminal. An added pack starts switched off; an app reads its facts only on a grant naming the pack, and coding agents and routines read them as a shipped pack's (DR-74). No pack is added or switched on by the upgrade.",
+      "steps": [],
+      "notes": [
+        "[E:derivation] [O] topos-node packs add FILE checks a YAML pack definition, shows what it would read and write, asks [y/N] once on a terminal and copies it to fact-packs/ beside the node's environment file; packs add --check only checks, packs remove ID takes a pack out and keeps its facts. Ids and predicates must start with custom., so a shipped pack cannot be shadowed. An added pack starts switched off, and a changed, removed or invalid file switches it off again. No app or route can add one.",
+        "[P] DR-74: an app reads an added pack's facts only through a grant naming the pack (special-class and Off-limits held back as for shipped packs); a connected coding agent and a routine read them as they read a shipped pack's. Added packs are not shareable with another person. No migration and no reprocessing; nothing changes until the owner adds and switches on a pack."
+      ]
+    },
+    {
+      "version": "1.5.52",
+      "summary": "Restore owner coherence for legacy journal timestamps and add configurable rolling windows.",
+      "steps": [],
+      "notes": [
+        "Owner-only read calculation; no schema migration, reprocessing, model call or label change.",
+        "Rolling windows accept 30\u2013365 days and default to 30. Deploy with matching control-plane forwarding and web settings."
+      ]
+    },
+    {
+      "version": "1.5.53",
+      "summary": "Support owner-installed custom fact packs in explicit person-sharing grants.",
+      "steps": [],
+      "notes": [
+        "No schema migration or automatic model backfill. Existing v1/v2 grants retain their scope; app grants keep their existing semantics.",
+        "New custom facts carry producing-definition provenance. Older unstamped facts require a fresh extraction or owner-requested pack backfill before person sharing.",
+        "Deploy the compatible selective-facts/v3 control plane and web editor before this node release."
+      ]
+    },
+    {
+      "version": "1.5.54",
+      "summary": "Release 1.5.54: a person without an account can add a private source and a fact pack from a coding agent, each with one terminal approval.",
+      "steps": [],
+      "notes": [
+        "[O] topos-node sources infer / sources add --check / sources add --open-terminal / sources inspect create an unregistered private JSON/JSONL/CSV source over the owner socket after one owner [y/N]; every sample record is checked before import. No migration and no reprocessing.",
+        "[E:derivation] [O] topos-node packs add FILE --on [--backfill 30d|all|YYYY-MM-DD] adds a pack, switches it on and starts its history run after one [y/N] on a terminal that names each effect; packs on ID and packs off ID switch a pack the same way through a new owner-socket route (PUT /v1/signal/derivation/packs/{id}/switch: owner confirmation required, refused over TCP, never switches on a pack that needs consent, and switches on an added pack only as the definition that was shown); packs try FILE runs a pack file's own eval examples on the local model through the node's admission and writes nothing; packs add --check --json reports the file, the install outcome and the prefilter's routing words. No migration and no reprocessing; nothing is added, switched on or read by the upgrade."
+      ]
+    },
+    {
+      "version": "1.5.55",
+      "summary": "Release 1.5.55.",
+      "steps": [],
+      "notes": [
+        "[O] DR-76: topos-node agents add <app> --reads everything gives an app an owner grant: a coding agent's reads (query of any scope, aggregate, get_sources) plus pack_facts for every pack and message_context, on the dispatch door only; Off-limits and sensitive kinds held back as from a coding agent. Stored as everything: true on the app's grant row; a stored row without it reads what it did. No migration and no reprocessing.",
+        "[E:derivation] [O] PUT /v1/signal/derivation/packs/{id} and the single-batch POST /v1/signal/derivation/packs/{id}/backfill now refuse every caller but a confirmed owner-socket peer (403 owner_confirmation_required); over TCP the API key alone no longer switches a pack or reads history. Relay messages from the app are unchanged. No migration."
+      ]
+    },
+    {
+      "version": "1.5.56",
+      "summary": "Release 1.5.56.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.57",
+      "summary": "Release 1.5.57.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.58",
+      "summary": "Release 1.5.58.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.59",
+      "summary": "Release 1.5.59.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.60",
+      "summary": "Release 1.5.60.",
+      "steps": [],
+      "notes": [
+        "Fact-pack automatic catch-up ON by default (packs_auto_catchup): no step. A node where the owner never set the switch now reads it as on, so after the upgrade the node keeps its switched-on fact packs current by itself: the first look comes after the startup delay and a 10-minute quiet period, reads records dated in the last 7 days for the packs that are switched on and have something waiting, then what landed since the last look, at most once an hour. It uses the extractor and verifier setting the node already has (the local model, which is started if it is installed and not running) and loads no model when nothing is waiting. An owner who turned the switch off keeps it off (the stored value wins). Records older than the first window stay `topos-node packs backfill`. TOPOS_PACKS_AUTO_CATCHUP=off in the node's environment holds it off."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

@@ -424,6 +424,30 @@ def _table_has_column(conn: sqlite3.Connection, table: str, column: str) -> bool
     return column in cols
 
 
+def _owner_position_columns(
+    conn: sqlite3.Connection,
+    table: str,
+    spec_key: str,
+    disclosure_tier: str,
+) -> tuple:
+    """The journal position columns to add to this list read, or () (DISCLOSURE_RULES DR-77).
+
+    Only the owner's own surface at the owner tier, through the full journal spec: the disclosure specs, every
+    grantee, an outside client, a routine and the owner's coding agent read none. The columns land beside
+    ``place_name`` in the row, so a query's ``rows`` carry ``latitude``, ``longitude`` (numbers),
+    ``location_accuracy_m`` (number or null) and ``location_taken_at`` (ISO text or null) on an entry that has a
+    position, and no such key on one that has none.
+    """
+    if table != "journal_entries" or spec_key != "journal_entries" or disclosure_tier != "owner_raw":
+        return ()
+    from ....disclosure.coordinates import COORDINATE_COLUMNS, owner_reads_coordinates
+
+    if not owner_reads_coordinates():
+        return ()
+    present = {row[1] for row in conn.execute("PRAGMA table_info(journal_entries)").fetchall()}
+    return tuple(COORDINATE_COLUMNS) if set(COORDINATE_COLUMNS) <= present else ()
+
+
 def _native_list_spec_key(
     conn: sqlite3.Connection,
     table: str,
@@ -488,6 +512,8 @@ class SQLiteCanonicalStore:
         disclosure_tier: str = "owner_raw",
         contains: Optional[List[str]] = None,
         record_ids: Optional[List[str]] = None,
+        event_after: Optional[str] = None,
+        event_before: Optional[str] = None,
     ) -> ListPage:
         if table not in self._NATIVE_TABLES:
             return ListPage(items=[], total=0, offset=offset, limit=limit)
@@ -500,6 +526,11 @@ class SQLiteCanonicalStore:
         if table == "activity_events" and disclosure_tier == "owner_raw" and _table_has_column(self._conn, table, "metadata_json"):
             base = base.replace("occurred_at AS event_at", "occurred_at AS event_at, metadata_json")
             col_names = [*col_names, "metadata_json"]
+        position = _owner_position_columns(self._conn, table, spec_key, disclosure_tier)
+        if position:
+            base = base.replace("place_name, source_id,", "place_name, " + ", ".join(position) + ", source_id,", 1)
+            col_names = [*col_names[: col_names.index("place_name") + 1], *position,
+                         *col_names[col_names.index("place_name") + 1:]]
         params: List[Any] = []
         clauses: List[str] = []
         # Wrap the spec so filters/ordering see its aliased columns (content,
@@ -550,17 +581,35 @@ class SQLiteCanonicalStore:
         if wanted_ids:
             clauses.append("record_id IN (" + ",".join("?" for _ in wanted_ids) + ")")
             params.extend(wanted_ids)
+        order_col, direction = _NATIVE_ORDER_COL.get(table, ("record_id", "ASC"))
+        if order_col not in col_names:
+            order_col, direction = "record_id", "ASC"
+        if event_after or event_before:
+            # A window on the row's own clock, compared as INSTANTS: the stored text is
+            # "…Z", "…+00:00" or a local offset depending on the writer, and `julianday`
+            # reads all three. A table with no clock has no row provably inside a window.
+            if order_col == "record_id":
+                return ListPage(items=[], total=0, offset=offset, limit=limit)
+            if event_after:
+                clauses.append(f"julianday({order_col}) >= julianday(?)")
+                params.append(event_after)
+            if event_before:
+                clauses.append(f"julianday({order_col}) <= julianday(?)")
+                params.append(event_before)
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         count_row = self._conn.execute(f"SELECT COUNT(*) FROM ({query})", params).fetchone()
         total = int(count_row[0]) if count_row else 0
-        order_col, direction = _NATIVE_ORDER_COL.get(table, ("record_id", "ASC"))
-        if order_col not in col_names:
-            order_col, direction = "record_id", "ASC"
         query += f" ORDER BY {order_col} {direction} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         rows = self._conn.execute(query, params).fetchall()
         items = [dict(zip(col_names, row)) for row in rows]
+        if position:
+            from ....disclosure.coordinates import has_position
+
+            # A row with no position carries no position keys at all, rather than four nulls per entry.
+            items = [item if has_position(item) else {k: v for k, v in item.items() if k not in position}
+                     for item in items]
         return ListPage(items=items, total=total, offset=offset, limit=limit)
 
     def upsert(self, table: str, record: Dict[str, Any], *, idempotency_key: Optional[str] = None) -> str:
@@ -612,7 +661,12 @@ class SQLiteCanonicalStore:
         disclosure_tier: str = "owner_raw",
         contains: Optional[List[str]] = None,
         record_ids: Optional[List[str]] = None,
+        event_after: Optional[str] = None,
+        event_before: Optional[str] = None,
     ) -> ListPage:
+        # `event_after` / `event_before` bound the row's own clock (inclusive). Like
+        # `record_ids` they select FROM the disclosed page: one more WHERE clause on the
+        # same tiered query.
         # `record_ids` selects FROM the disclosed page, never around it: the tier,
         # the protection list and the NSFW withhold are applied by the same query
         # whether or not ids are named. It is how a lane that already knows WHICH
@@ -627,10 +681,18 @@ class SQLiteCanonicalStore:
                 disclosure_tier=disclosure_tier,
                 contains=contains,
                 record_ids=record_ids,
+                event_after=event_after,
+                event_before=event_before,
             )
 
         query = "SELECT payload_json FROM wiki_canonical_records WHERE table_name=?"
         params: List[Any] = [table]
+        if event_after:
+            query += " AND julianday(json_extract(payload_json, '$.event_at')) >= julianday(?)"
+            params.append(event_after)
+        if event_before:
+            query += " AND julianday(json_extract(payload_json, '$.event_at')) <= julianday(?)"
+            params.append(event_before)
         if source_id is not None:
             query += " AND source_id=?"
             params.append(source_id)

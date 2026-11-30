@@ -9,6 +9,14 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Added
+- **Support-judgment regression diagnostics.** `[O]` A public synthetic challenge
+  checks whether the answer support judge distinguishes record dates from event
+  dates, required actions from completed actions, and facts attached to different
+  records. The opt-in local-model runner preserves verdicts and errors separately;
+  hermetic public tests cover its fixtures and accounting. This adds diagnostic
+  coverage, not a change to answer generation, grants, or the support prompt.
+
 ### Fixed
 - **A grantee reads a topic cluster only when all its members come from sources the grant's scope covers.** `[P]`
   On the scope `query` door, clusters were picked for a grantee by dimension label alone. A dimension spans tables
@@ -22,6 +30,253 @@ The machine-readable twin of each release is
   `tests/query/test_topic_cluster_stays_inside_the_scope_sources.py` (its four leak cases fail without the fix).
   Not covered: attention digests, time and availability items, and the complexity summary are also computed
   over every record and served in summary mode.
+
+## [1.5.60] — 2026-11-24
+
+### Changed
+- **Fact packs keep current on every node by default.** `[D]` The automatic catch-up (topos#282) shipped off, so a
+  node's switched-on fact packs read new journal entries and messages only when the owner ran
+  `topos-node packs backfill`, or for the one source whose lane lists the `derivation` job. On a live node no pack
+  ran for 13 days after the last hand-started backfill, and the moments views built on them went empty. The switch
+  now reads as on wherever the owner never set it (`auto_catchup.DEFAULT_ENABLED`): about 12 minutes after records
+  land and go quiet, at most once an hour, the node reads them for the packs that are switched on, on the extractor
+  the owner picked. An owner's stored off is kept; `topos-node packs auto off` still needs one typed yes, and
+  `TOPOS_PACKS_AUTO_CATCHUP=off` still holds it off node-wide. The status says "on (the default)" until the owner
+  sets it (`enabled_set`). The first look reads 7 days back; older gaps stay a backfill. Owner ruling of
+  24 Nov 2026.
+
+## [1.5.59] — 2026-11-20
+
+### Changed
+- **A journal entry is Off-limits only when it names a whole Off-limits name.** `[P]` A journal entry was withheld
+  whole when any single word of an Off-limits name or alias appeared in it, in any case. So a name with an everyday
+  word in it hid every entry that used that word ("a taco place", "a 60-year-old"). On a copy of a live node, 84 of
+  712 journal entries were withheld from routines, and a daily summary lost an evening's entry. Entity boundary v11
+  (`EntityBoundary._hits_read`, `one_word_name`): a journal row now withholds only on a whole name or alias. That
+  still covers any case, doubled spaces, punctuation, and invisible or look-alike characters inside it. A name or
+  alias that is one word keeps all its forms: pet names, endings, possessives. One word of a longer name never
+  withholds there, bare or in a form. The same applies to interest labels and inferred fact values, which follow the
+  journal's rule; a label's own check still catches a part written as a name. On that copy, 10 of 712 are
+  withheld. Messages and every other kind keep the v8 rule. A journal entry that names an Off-limits person by first
+  or last name alone now releases; the owner accepted that. `VERSION` moves to v11, so every share index
+  re-qualifies once. Owner ruling of 20 Nov 2026.
+
+## [1.5.58] — 2026-11-19
+
+### Added
+- **A Grow journal entry keeps where it was written, for the owner only.** `[S1]` `[C]` `[P]` Grow's Cloud Function
+  will add `latitude`, `longitude` (WGS84 degrees), `location_accuracy_m` (metres) and `location_taken_at` (ISO 8601,
+  UTC) to a `grow_journal` app_ingest record when the entry has a position. Before this the time-log normalizer
+  dropped them and only the raw retention row kept them. Migration `journal_entries_coordinates_v1` adds the four
+  columns to `journal_entries`, nullable and additive. The normalizer validates them (both halves in range, or none
+  kept) and the time-log mapper and canonical store write them exact. Owner rulings of 18 Nov 2026 (DISCLOSURE_RULES
+  DR-77): "Only me", and the default grant never returns exact location. Only the owner's own app (`owner_app`, at the
+  `owner_raw` tier) reads them: its query rows and its table reads.
+  Every other caller goes without, including inside a raw table's `payload_json`, and a sort by them is dropped:
+  - journal grants and shared views (the disclosure list specs, the grantee query pipeline, the permissions_v2
+    `JournalEntryResult`);
+  - outside AI clients, routines and the owner's coding agent;
+  - an owner-grant app (DR-76);
+  - an unstamped relay call.
+
+  Nothing derived reads them: they are stripped from the records handed to enrichment, so no embedding, index, fact,
+  statistic or location fan-out holds a copy. New grant field transforms `coordinates_to_100m`, `coordinates_to_1km`
+  and `coordinates_to_10km` sit beside `timestamp_to_date` in `FILTER_CATALOG`, `uma_filters` and `query/disclosure.py`.
+  They keep 3, 2 or 1 decimal places, round both halves together, and raise the accuracy to the cell's radius. They
+  reach no grantee while `disclosure/coordinates.COORDINATES_SHAREABLE` is False, because the grantee paths drop the
+  columns first.
+  Delete scrubs the four columns. No reprocessing: no stored record carries a position yet.
+
+### Fixed
+- **A dated question reads the rows inside its dates.** `[P]` The canonical lane fetched the newest 50 rows that
+  matched a word of the question and only then kept the ones inside the window, so a window older than those 50
+  matched nothing: on a store of 61,000 coding-session messages, "what did I talk about with AI last week" came back
+  with no row from last week and 17 from this one. The window now goes to the fetch (`event_after` / `event_before`
+  on the canonical list adapters, compared as instants). The words that only say when ("last week", "Friday") and
+  the verb that names what the table records ("talk", "browse", "journal") are no longer things a row must contain;
+  with no subject left, the window is sampled across its whole length instead of from its newest hour. A subject absent from the
+  window still falls back to the ordinary fetch, flagged out of window.
+- **"What did I talk about / ask / discuss … yesterday" is a dated recall.** `[P]` For the owner it now takes the
+  strict path "what did I work on yesterday" already had: only rows inside the window, and an empty packet when the
+  store holds none, instead of 25 items from other months. The same holds for the other question-word recalls of the
+  owner's own activity ("what did I browse", "who did I text", "where did I go"). Frequency questions ("how often did
+  I talk to …") and a conversation with a particular person ("with my mom", "ask Sara") are unchanged.
+- **More plain time phrases get a window.** `[P]` `topos/query/time_phrases.py`: last night, this morning /
+  afternoon / evening, tonight, yesterday morning, the day before yesterday, N days / weeks / months / years ago,
+  weekdays ("on Monday", "last Friday", "since Monday"), this / last / over the weekend, this / last year, this / last
+  quarter, the last / past N months, the past few days, in the last hour, and a month name ("in October"). All of
+  these ran with no window before; "the day before yesterday" ran with 1970 through two days ago. A period that has
+  not started ("tonight" at noon, "this weekend" on a Thursday, "December 2027") and a bare day of the month ("on the
+  5th") are still not read.
+- **A written date is the caller's calendar day.** `[P]` "On November 18" was cut at UTC midnight while "yesterday"
+  was cut at the caller's, so one day asked two ways returned different rows; the edges moved by "before", "after"
+  and "since" had the same fault. Both follow the `now` the caller sends. With no caller clock they are UTC as before.
+- **Deleting a Grow time-log entry with its lineage now removes its raw retention row.** `[O]` The entry is named
+  `tl-<grow id>` and the raw row is keyed by the Grow id, so the upstream sweep never matched it. After the owner
+  deleted the entry, the raw row kept the entry's text, and from now on its position. `data_explorer_row_delete` now
+  also deletes the source's `raw_*` row under the id the entry was minted from
+  (`journal_time_log_normalize.time_log_raw_record_id`), and only when the entry's id is exactly `tl-` plus its
+  recorded `session_num`. A row-only delete keeps raw rows, as before.
+
+## [1.5.57] — 2026-11-18
+
+### Added
+- **The control plane can run an app's chat on the owner's local models.** `[P]` Two relay types, `model_catalog` and
+  `model_chat`, answer only the control-plane relay principal; a local HTTP caller, an owner app or an owner agent gets
+  `relay_required`. The catalog lists the local Ollama's text models (cloud aliases and embedding models are left out,
+  and a model is checked again just before it runs). Chat runs one of them on the caller's messages alone, with no owner
+  retrieval, tools, memory or fallback, through the same admission queue as the owner's own work. A provider error
+  crosses the relay as a fixed error, never its text. The control plane keeps model access off by default and treats
+  these types as pending until a node release that has them is pinned. Owner chat is unchanged.
+
+### Changed
+- **The release gate refuses a Rig D control-plane tree behind main's rig code.** `[O]` Before the rig starts,
+  `scripts/run_any_to_any_release.py` fetches control-plane main and stops when `A2A_RIG_CP_TREE` lacks main's newest
+  `scripts/a2a_rig` commit; a tree ahead of main is accepted. 1.5.55 and 1.5.56 ran on a tree from 23 Oct whose runner
+  still timed each owner's offline probes in a window of its own, and 1.5.56 failed M3 twice on that alone. The rig's
+  warnings (control-plane#252: M3 warns, not fails, when two owners' medians are under 10 ms apart) are printed after
+  a pass and kept in `node-release-gate.json`; the pass and the status line are unchanged.
+
+### Fixed
+- **A restarted node is back on the control plane about 20 s sooner.** `[O]` Before it connects, the node seeds the
+  device-info snapshot its client answers from when the app loop is too slow. That seed waited for the first storage
+  walk of the whole database (up to 20 s since 1.5.30, and a multi-GB database takes all of it), and was then dropped:
+  the service answers a model and the seed was kept only as a dict, so it never landed after it was added in 1.3.55.
+  The seed now skips the walk (no sizes; the first real answer brings them, and the walk starts behind the seed), it
+  lands, and the client starts at once. On the 1.5.56 install restart the node was off the control plane for 32 s,
+  20.2 s of it this wait.
+
+## [1.5.56] — 2026-11-17
+
+### Added
+- **The owner's app can read one journal entry by its id.** `[P]`
+  `get_table_rows` on `journal_entries` now takes the row filter `entry_id`, inside the same
+  dataset scope as every other read, so the viewer's journal page opens the entry a timeline
+  card points to. Other journal columns are still refused. The control plane must allow the
+  same filter before it reaches the node.
+
+### Fixed
+- **Keep Codex Desktop requests that share a text block with ambient browser context.** `[O]`
+  The importer removes the complete browser-context wrapper while retaining the human request.
+  `sources sync --session PATH --replay` recovers skipped messages from one enabled coding source
+  without changing its normal incremental checkpoint or file cursors.
+
+## [1.5.55] — 2026-11-13
+
+### Added
+- **An app can hold an owner grant: `topos-node agents add <app> --reads everything`.** `[O]` (DR-76)
+  The app then reads what a coding tool connected to this Topos reads: a search of every kind of record (not
+  only messages and journals), counts and sources. On top of that it reads the facts of every pack you switch
+  on and the turns around a message. Off-limits people and sensitive kinds stay held back, as they do from a
+  coding tool. Nothing else changes: the app is enrolled on your terminal after a yes to a question that says
+  all this, it reaches only the dispatch door on the owner socket, every read is recorded under its name, and it
+  writes nothing unless you also give it `--feedback`. A grant stored before this release reads what it did.
+  `topos-node agents add <app> --reads ...` with narrower words, or `agents disconnect <app>`, takes it back.
+
+### Fixed
+- **A pack is switched, and its history read, only with the owner's yes, over every local door.** `[E:derivation]` `[O]`
+  `PUT /v1/signal/derivation/packs/{id}` and the single-batch `POST /v1/signal/derivation/packs/{id}/backfill`
+  asked a TCP caller for the API key and nothing else, so a local process holding the key could switch a pack on
+  or off (an outward one too, by sending `consent: true`) or read history with no person asked. Both now answer
+  only the owner socket, from a peer that may change things (the app, or a yes the owner just gave on a
+  terminal), as `packs on`/`off` and a run's start already did; anything else gets 403
+  `owner_confirmation_required`. The web app's switch and backfill are relay messages and are unchanged.
+
+## [1.5.54] — 2026-11-12
+
+### Added
+- **A private source from your own JSON, JSONL or CSV file, with no account or developer key.** `[O]` `sources infer` drafts a definition from a sample, `sources add --check` validates it, `sources add --open-terminal` asks the owner once in a Terminal window, and `sources inspect` shows what was installed. See `docs/private-sources.md`.
+- **A fact pack goes from a drafted file to reading your records with one yes: `topos-node packs add FILE --on --backfill 30d`.** `[E:derivation]` `[O]`
+  Until now a pack you added could only be switched on in the app, which needs a Dialogues account, and reading
+  its history was a second command with a second question. Now one question names every effect (the pack is
+  added, it is switched on now, that much history is read) and asks `[y/N]` once on your terminal. After the yes
+  the command reports each step (`added`, `switched_on`, `backfill_started`). A step that fails leaves the steps
+  before it done and says where things stand: a pack that cannot be switched on is added and switched off, and
+  no history is read. Without `--on` the command does what it did before. See `docs/custom-fact-packs.md`.
+  - *A coding agent can prepare it; these commands give it no way to approve it.* `packs add --check --json FILE` says what the file
+    declares and what adding it would do, for a program to read. `packs try FILE` runs the file's own examples.
+    Neither needs you. `packs add ... --open-terminal` opens a Terminal window (macOS) where the question is
+    waiting; the agent's command ends at once with exit code 2 and writes nothing. The window is tied to the
+    file as it was checked, so a file that changes before you answer is refused. There is no option that
+    answers for you.
+  - *`topos-node packs try FILE` tests a draft on your local model and writes nothing.* It runs only the texts
+    under the file's `eval.gold` and `eval.negative_controls` (invented text in the file, none of your records)
+    through the prompt and parser a real run uses, and says for each what was expected, what came back, and
+    pass or fail. A gold example passes when every fact it expects comes back; a negative control passes when
+    nothing does. It runs inside your Topos and waits its turn for the model, at most 20 examples per call,
+    and never loads a model ahead of time or keeps one loaded. It does not run the check Topos makes on each
+    fact before storing it, and a pass says nothing about how the pack reads your own records.
+  - *`topos-node packs on ID` and `packs off ID` switch a pack from a terminal.* Each shows what it will do and
+    asks once; a coding agent's own request to the switch is refused. `on` records exactly what the app's
+    switch records, and for a pack you added it switches on only the definition you were shown: a file that
+    changed after your yes stays off. A pack that writes about other people is not switched on here; its
+    consent stays in the app.
+  - *`--check --json` lists the words that send a record to the pack.* A record goes to the model for a pack
+    when it holds one of the pack's routing phrases or one of its routing words, and the words include every
+    word of the pack's own gold examples. An everyday word there ("every", "today") sends most of your records
+    to the model. The list is the engine's own, so a drafter can see it and reword. It counts none of your
+    records.
+
+## [1.5.53] — 2026-11-12
+
+### Added
+- [P] Owner-installed fact packs appear automatically in the person-sharing grant editor. Explicit selective-facts/v3 consent carries an owner-local schema and exact installation revision; existing v1/v2 grants keep their original scope. Removed, changed, reinstalled or disabled packs stop sharing immediately, and all source and owner protections remain in force.
+- [D] New custom-pack facts record the producing definition digest. A fresh extraction replaces an older unstamped or differently stamped fact using only its fresh evidence. Existing facts are not relabelled or automatically reprocessed; an owner may run a pack backfill. No invalidation of existing bundled or app outputs.
+
+## [1.5.52] — 2026-11-12
+
+### Fixed
+- **Home self-coherence includes legacy journal timestamps.** `[O]` Uses the same
+  node-local timestamp interpretation as Calibrate, instead of dropping sources
+  without an explicit offset. Missing or invalid timestamps still do not vote.
+
+### Added
+- **Configurable self-coherence rolling window.** `[O]` Owner dashboard requests
+  accept `coherence_window_days` from 30 through 365, defaulting to 30. The response
+  reports the actual window; comparison rules and owner-only access are unchanged.
+
+## [1.5.51] — 2026-11-12
+
+### Added
+- **You can add a fact pack of your own from a file: `topos-node packs add my-pack.yaml`.** `[E:derivation]` `[O]`
+  A fact pack tells Topos one kind of fact to look for in your records. Until now the only packs were the ones
+  Topos ships. `packs add` checks a YAML file, shows what the pack would read and write, asks `[y/N]` once on
+  your terminal, and copies the file to `fact-packs/` beside the node's environment file. The node needs no
+  restart. `packs add --check FILE` only checks the file and adds nothing; `packs remove ID` takes a pack out
+  again and keeps the facts it wrote. See `docs/custom-fact-packs.md` and the example beside it.
+  - *It starts switched off, and reads nothing until you switch it on.* You switch it on in the app's Fact
+    packs page, like any pack. Topos never samples your records to suggest it, as it can for a shipped pack
+    that is off. The switch records the exact definition you switched on: if the file changes, is removed
+    (also when the same file is added again) or stops validating, the pack is switched off and reads nothing
+    until you switch it on again. From that moment no app reads the facts it wrote earlier either, until you
+    switch it on again.
+  - *It cannot take the place of a pack Topos ships.* Its id and its predicates must start with `custom.`,
+    which no shipped pack uses, so neither today's packs nor a later release's can be shadowed or replaced.
+  - *A file that is not a valid pack is refused* with one sentence saying what is wrong, and nothing is
+    written. That includes a file the YAML reader itself cannot read: a date that does not exist, a number
+    thousands of digits long, brackets nested without end. Every part of the file Topos reads is checked, and
+    the title must be one plain line, because it heads what you are asked to approve. If a file already in
+    the directory stops validating, `packs list` names it, and every other pack keeps working and keeps its
+    switch, the other packs you added included.
+  - *The same rules as a shipped pack.* It describes you only, its facts are stored owner-only with the
+    sensitivity the pack declares, and a fact about another person is held for review instead of written.
+    Which facts are special-class rests on what the file declares, which `packs add` shows you before it asks.
+  - *Who reads its facts.* An app reads them only through a grant that names the pack, with special-class
+    facts and anything Off-limits held back, as for a shipped pack. A grant names the pack's id, not its
+    definition: if an app's grant already names the id you are adding, `packs add` says how many apps that
+    is before it asks, because that grant will cover the new definition once you switch the pack on. A coding
+    agent you connected and your routines are not apps and need no grant: an answer Topos gives them can
+    draw on this pack's facts, exactly as it can on a shipped pack's, and nothing is held back from them
+    (owner ruling DR-74, 12 Nov 2026).
+  - *Marks and clean-up work as for a shipped pack.* An app records your reaction and rank on its facts only
+    with a `--feedback` grant naming the pack; `packs retract-reactions` counts and ends its facts by the same
+    rules; and it never reads the turns before a message, which DR-62 rules for the two Moments packs only.
+  - *Not in a share with another person yet.* The fact categories a share can name are a fixed list, and a
+    pack you add is not on it, so its facts are refused for every share.
+  - *An app cannot add one.* Only the `packs add` command writes to the pack directory, and it asks a person
+    on a terminal. There is no route, relay message or tool for it.
+  - *Limits.* Stated facts only (no `synthesis`), up to 20 packs of 256 KB each, 50 predicates per pack. The
+    quick fact lookup that answers some questions without the model covers shipped packs only.
 
 ## [1.5.50] — 2026-11-11
 
