@@ -16,19 +16,29 @@ The machine-readable twin of each release is
   Calibrate label actions, dismissals and skips, plus evidence-reference snapshots.
   Migration 92 creates the metadata tables without backfilling history. Erasing
   a record removes its history and incoming evidence references.
-
-### Fixed
-- **Failed verifier stage timing.** `[O]` Preserve elapsed reader, retrieval and
-  judge timings when a stage fails, so audits can distinguish where a check spent
-  its budget. Verification decisions, models and timeouts are unchanged.
-
-### Added
 - **Support-judgment regression diagnostics.** `[O]` A public synthetic challenge
   checks whether the answer support judge distinguishes record dates from event
   dates, required actions from completed actions, and facts attached to different
   records. The opt-in local-model runner preserves verdicts and errors separately;
   hermetic public tests cover its fixtures and accounting. This adds diagnostic
   coverage, not a change to answer generation, grants, or the support prompt.
+
+### Fixed
+- **A grantee reads a topic cluster only when all its members come from sources the grant's scope covers.** `[P]`
+  On the scope `query` door, clusters were picked for a grantee by dimension label alone. A dimension spans tables
+  a scope does not (`memory` holds AI chats, coding sessions, messages and the journal), and a cluster's label is
+  written from its members' words. So a `messages:read` grantee got the label and size of a cluster built only
+  from ChatGPT and Claude Code sessions, and an AI-chats grantee one built only from iMessage. The quoted centre
+  text was already dropped; the label was not. `_load_ranked_clusters` now keeps a cluster below the owner only
+  when its `source_mix` is non-empty and inside the scope's `default_source_ids`. One outside member withholds the
+  whole cluster, and a cluster with no recorded mix is withheld. A scope that grants `topic_clusters` itself reads
+  them as before, and the owner (`owner_raw` or `owner_mode`) reads every cluster. Disclosure rule DR-75. Test:
+  `tests/query/test_topic_cluster_stays_inside_the_scope_sources.py` (its four leak cases fail without the fix).
+  Not covered: attention digests, time and availability items, and the complexity summary are also computed
+  over every record and served in summary mode.
+- **Failed verifier stage timing.** `[O]` Preserve elapsed reader, retrieval and
+  judge timings when a stage fails, so audits can distinguish where a check spent
+  its budget. Verification decisions, models and timeouts are unchanged.
 
 ## [1.5.60] — 2026-11-24
 

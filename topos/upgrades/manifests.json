@@ -1589,7 +1589,7 @@
     },
     {
       "version": "1.5.61",
-      "summary": "Forward-only owner claim audit history and failed-stage timing.",
+      "summary": "Forward-only owner claim audit history, failed-stage timing, and a grantee's topic clusters kept inside its scope's sources.",
       "steps": [],
       "notes": [
         "Migration 92 adds owner-only metadata tables without backfill or model work. Existing claim states and labels are preserved."

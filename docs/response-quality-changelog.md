@@ -1973,3 +1973,20 @@ total. No live-service or accuracy improvement is claimed. Release validation
 and deployment are pending. Rollback includes the additive migration guard;
 use the standard upgrade backup/downgrade procedure rather than opening a newer
 schema with an older node.
+
+## 2026-11-30 — grantee topic clusters stay inside the scope's sources (disclosure filter)
+
+Topic clusters for a grantee on the scope `query` door were picked by dimension
+label alone, so a cluster whose members all came from sources outside the grant
+could lend its label and size to that grantee's answer. A grantee now receives
+a cluster only when its recorded `source_mix` is non-empty and inside the
+scope's `default_source_ids` (DR-75); a scope that grants `topic_clusters`
+itself and every owner path are unchanged. This removes context from some
+grantee answers by design and does not claim better answer quality. Four leak
+regressions in `tests/query/test_topic_cluster_stays_inside_the_scope_sources.py`
+failed before the change. The 123 cluster-touching test files pass on the
+merged tree (3,343 passed, 18 skipped, 3 xfailed). The paired response-quality
+regression gate and the real-model companion gate were NOT run: the change was
+written on 12 Nov 2026 without a pre-change baseline, so no before/after
+comparison exists and none is reconstructed here. Not checked against a live
+share. Rollback is a code revert; no migration or invalidation.
