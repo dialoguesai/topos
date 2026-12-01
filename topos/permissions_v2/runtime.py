@@ -232,7 +232,7 @@ class Runtime:
             raise PolicyError("configuration_restart_required")
         if not switches.on(switches.MESSAGE_SEARCH):
             raise PolicyError("message_search_disabled")
-        from .search_index import SearchIndexService, root_for, local_passage_embedder
+        from .search_index import SearchIndexService, root_for, local_passage_embedder, shred_orphan_builds
         from topos.storage.db.write_gate import with_db_write
         with with_db_write():
             reviews = self.evidence_reviews(require_existing=True)
@@ -241,6 +241,11 @@ class Runtime:
                 self._message_search_index = SearchIndexService(ledger=self.protocol.ledger, resolver=reviews.resolver,
                     reviews=reviews.reviews, root=root_for(self.protocol.canonical_database),
                     passage_embedder=local_passage_embedder)
+                # A build file left by a run that died mid-build holds its members' term bags in plain text. The
+                # sweep shreds them, but its first round comes 10 s later (and later still behind a start gate), so
+                # they go here, before this service serves anything. This process owns the root (the protocol
+                # lock), and a build of its own in flight is never touched (`search_index._BUILDING`).
+                shred_orphan_builds(self._message_search_index.root)
                 self._start_sweeper()
             return self._message_search_index
 

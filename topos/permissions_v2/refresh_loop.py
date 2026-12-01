@@ -235,6 +235,13 @@ DROP_CAUSES = frozenset({"review_changed", "protection_changed", "context_change
 REFRESH_CAUSES = frozenset({"review_added", "facts_changed", "members_narrowed"})
 
 
+#: The causes that say an index was gone when its restore was queued. An entry with only these is settled, with no
+#: build, when the index is there again and passes the request path's own basis check (``RefreshLoop._back_and_proven``).
+#: Never the builds owed by an index that kept serving: such an index passes that check by definition, and settling
+#: it there would lose the build it owes.
+GONE_CAUSES = DROP_CAUSES - REFRESH_CAUSES
+
+
 def _refresh_only(entry: dict) -> bool:
     """A build owed by an index that is still serving, and nothing else: never a restore (R-N153 R1). Such a build
     waits on the refresh's own last run, not the restore's, so it never takes the slot a dropped index needs:
@@ -1020,6 +1027,21 @@ class RefreshLoop:
                    and (refresh_open if _refresh_only(entry) else restore_open)}
             if not due:
                 return None
+            gone = [grant_id for grant_id, entry in due.items() if entry["causes"] and entry["causes"] <= GONE_CAUSES]
+        # Outside the loop's lock (the check reads the canonical database and may enter the write gate): a restore
+        # queued because an index was gone builds nothing when the index is there again and proven, see
+        # ``_back_and_proven``. Before the rate-limit stamps below, so a pass that built nothing delays no restore.
+        back = {grant_id: state for grant_id in gone if (state := self._back_and_proven(grant_id)) is not None}
+        with self._lock:
+            for grant_id, state in back.items():
+                from .search_index import _file_state, index_path
+                # Only while the file is still the one the check proved: one dropped since is a drop to restore.
+                if (self._pending.get(grant_id) is due[grant_id]
+                        and _file_state(index_path(self.root, grant_id)) == state):
+                    self._pending.pop(grant_id, None)
+                    del due[grant_id]
+            if not due:
+                return None
             if any(not _refresh_only(entry) for entry in due.values()):
                 self._last_restore_at = now
             if any(_refresh_only(entry) for entry in due.values()):
@@ -1097,6 +1119,38 @@ class RefreshLoop:
                                  finished_at=int(self.clock()), protection_synced=synced, grants=grants)
         self._record(receipt)
         return receipt
+
+    def _back_and_proven(self, grant_id: str) -> tuple | None:
+        """Whether a share whose restore was queued for a drop has its index back, and current by the request
+        path's own basis check: the identity of the file proven, or None.
+
+        The owner-change queue and the start-up restore publish a share's index too. ``observe`` settles a restore
+        when it sees such a publish, but it runs after a sweep, and ``run_pending`` can run first: measured on a
+        30 Nov 2026 start, the restore rebuilt, in 88 s, a share the queue had published one second earlier.
+
+        The check is ``SearchIndexService.check_own(members=False)``, exactly as ``restore_at_start`` and a
+        recipient's own index load make it: authority, clock, Off-limits closure, review digest, key, integrity.
+        A file that fails it is dropped by the check itself, and the restore then builds, as before. Passing it
+        decides nothing a recipient receives: a request makes this check and its member checks again for itself
+        on its own snapshot, and every record is decided again at release. All that is skipped here is a build,
+        so the worst a wrong skip can cost is an index a later sweep drops and queues once more.
+        """
+        from .search_index import _file_state, index_path
+        path = index_path(self.root, grant_id)
+        state = _file_state(path)
+        if state is None:
+            return None
+        now = int(self.clock())
+        try:
+            with self.ledger._transaction() as db:
+                authority, _policy = self.ledger._authority(db, grant_id, now)
+            self._index().check_own(grant_id, authority, now=now, members=False)
+        except PolicyError:
+            return None
+        except Exception as exc:  # noqa: BLE001 -- class name only; unproven: the restore builds
+            _log.warning("restore's index check unavailable (%s)", type(exc).__name__)
+            return None
+        return state if _file_state(path) == state else None
 
     # -- RD2: keep the window assessed -------------------------------------
 

@@ -59,6 +59,20 @@ The machine-readable twin of each release is
   `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
   constructor in the package to the model cache's loaders.
 
+### Fixed
+- **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured
+  on one start as 149 s then 111 s for one share and 106 s then 88 s for another. The start-up queue asked again
+  for the share whose build was already running, which reads as a new owner change and is built once more;
+  `request_missing` now leaves out what is queued or building. And the refresh loop's restore, queued because the
+  file was gone, could run before the observation that would have settled it and rebuild a share the queue had
+  just published; `run_pending` now settles such an entry, with no build, when the index is there again and
+  passes the request path's own basis check (`check_own(members=False)`). Only a restore queued for a drop is
+  settled this way, never a build owed by an index that kept serving, and a pass that builds nothing writes no
+  receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
+- **A build file a dead run left is shredded when the runtime makes its index service**, not at the first sweep
+  ten seconds later. Such a file holds its members' term bags in plain text. A build of the running process is
+  never touched. Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
+
 ## [1.5.61] — 2026-11-30
 
 ### Added
