@@ -71,6 +71,15 @@ The machine-readable twin of each release is
   supervision read). Once settled it stays settled. It decides only when background work may begin; nothing
   that decides what a request receives reads it. Off, every starter keeps its own fixed delay. The start report
   gains `gate`, `settled_s` and `settled_by`. Tests: `tests/topos/test_start_gate.py`.
+- **Durable index debt, off by default.** `[P]` With `TOPOS_INDEX_DEBT_DURABLE=on`, the builds the refresh loop
+  owes are written to its state file as they are queued (`owed`: share id to cause words) and queued again at
+  the first observation after a start, for every share that is still an active search share. Two kinds of owed
+  build used to live only in memory and were lost when the process exited before they ran: one queued because
+  the browsing interests moved, and one queued because the facts moved (the new fact digest was kept at once, so
+  the next start saw no move). The share then served what it held, without what was new, until something else
+  rebuilt it. A process that dies inside an interest refresh (`interest_run_open`) asks for those shares' builds
+  at its next start. Off, the loop and its file are exactly as before. Tests:
+  `tests/topos/test_cheap_restarts_durable_debt.py`.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured

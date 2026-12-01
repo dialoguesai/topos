@@ -201,6 +201,9 @@ CATCHUP_FLAG = switches.ASSESSMENT_CATCHUP.name
 MIN_INTERVAL_ENV = switches.INDEX_RESTORE_MIN_INTERVAL.name
 BUDGET_ENV = switches.ASSESSMENT_CATCHUP_MAX_PER_PASS.name
 STATE_FILE = "refresh-state.json"
+#: Whether the builds this loop owes are kept in the state file as they are queued, and asked for again at the
+#: next start (``RefreshLoop._persist_owed``, ``_restore_owed``). Off by default.
+DEBT_ENV = "TOPOS_INDEX_DEBT_DURABLE"
 # Unchanged by the keys added after v1 (revisions, proof, continuation, a continuation's slices): each is
 # optional, a file without one loads with it empty, and an older loop reading a newer file ignores them.
 STATE_VERSION = "topos-search-refresh-state/v1"
@@ -359,6 +362,7 @@ class RefreshSettings:
     relabels: bool = False            # interest_relabel: with interests, unless its switch is set off
     interest_interval: float = 3600.0
     facts: bool = False               # IF-6 §10: TOPOS_PERMISSIONS_V2_DERIVED_FACTS (journal family on), restore on
+    durable_debt: bool = False        # TOPOS_INDEX_DEBT_DURABLE: owed builds survive a restart (state file `owed`)
 
     @classmethod
     def from_env(cls, env=None) -> "RefreshSettings":
@@ -379,10 +383,11 @@ class RefreshSettings:
             # The projection's own reading of its flag (and of the journal family it needs), so they never disagree.
             from .inferred_facts import enabled as derived_facts_enabled
             facts = derived_facts_enabled(env) or switches.on(switches.SELECTIVE_FACTS, env)
+        durable = str((os.environ if env is None else env).get(DEBT_ENV, "")).strip().lower() in {"1", "true", "on", "yes"}
         return cls(restore=restore, catchup=catchup,
                    min_interval=float(switches.number(switches.INDEX_RESTORE_MIN_INTERVAL, env)),
                    max_assessed=switches.number(switches.ASSESSMENT_CATCHUP_MAX_PER_PASS, env), interests=interests,
-                   relabels=relabels, facts=facts)
+                   relabels=relabels, facts=facts, durable_debt=restore and durable)
 
     @property
     def enabled(self) -> bool:
@@ -626,7 +631,7 @@ class RefreshLoop:
         if self._state is None:
             state = {"version": STATE_VERSION, "names": [], "ingest_high_water": None, "last_full_pass_at": None,
                      "assessment_revisions": None, "proof_digest": None, "continuation": None, "fact_digest": None,
-                     "goal_field": None, "last_interest_at": None}
+                     "goal_field": None, "last_interest_at": None, "owed": None, "interest_run_open": None}
             try:
                 loaded = json.loads(self._state_path().read_text("utf-8"))
                 if isinstance(loaded, dict) and loaded.get("version") == STATE_VERSION:
@@ -645,6 +650,10 @@ class RefreshLoop:
                         state["last_interest_at"] = None
                     if not self._valid_continuation(state["continuation"]):
                         state["continuation"] = None
+                    if not self._valid_owed(state["owed"]):
+                        state["owed"] = None
+                    if state["interest_run_open"] is not True:
+                        state["interest_run_open"] = None
             except (OSError, ValueError):
                 pass
             self._state = state
@@ -661,12 +670,23 @@ class RefreshLoop:
             return after is None
         return owed.get("scope") == "changed_conversations" and type(after) is int and after >= 0
 
+    @staticmethod
+    def _valid_owed(owed) -> bool:
+        """``owed`` as this loop writes it: share id -> cause words, nothing else."""
+        causes = set(get_args(CauseClass))
+        return (isinstance(owed, dict) and all(
+            isinstance(grant_id, str) and isinstance(words, list) and words
+            and all(isinstance(word, str) and word in causes for word in words) for grant_id, words in owed.items()))
+
     def _save_state(self) -> None:
         path = self._state_path()
         temporary = path.with_name("." + STATE_FILE + "." + os.urandom(6).hex())
         private_file(temporary)
+        # With durable debt off the file is exactly what it was before the setting existed: its two keys are left out.
+        stored = (self._state if self.settings.durable_debt else
+                  {key: value for key, value in self._state.items() if key not in ("owed", "interest_run_open")})
         try:
-            temporary.write_text(json.dumps(self._state, sort_keys=True), "utf-8")
+            temporary.write_text(json.dumps(stored, sort_keys=True), "utf-8")
             os.replace(temporary, path)
             os.chmod(path, 0o600)
         except BaseException:
@@ -687,6 +707,82 @@ class RefreshLoop:
         if wanted != sorted(state["names"]):
             state["names"] = wanted
             self._save_state()
+
+    # -- durable debt (TOPOS_INDEX_DEBT_DURABLE): the builds owed survive a restart ------------------------
+
+    def _persist_owed(self) -> None:
+        """Keep the builds this loop owes in the state file, as share id -> cause words. Called with the loop's lock
+        held, wherever the queue changes; written only when it changed. Never raises.
+
+        Why: two kinds of owed build lived only in this queue. ``interest_changed`` was asked for after the interest
+        objects had been stored, and ``facts_changed`` just before the new fact digest was kept, so a process that
+        exited before the build ran found nothing to ask for at its next start: the share went on serving what it
+        held, without what was new, until something else rebuilt it. A node that sleeps when idle exits many times a
+        day. Share ids are kept beside this file already (``index_rebuilds.OWED_FILE``): no new kind of data at rest.
+        """
+        if not self.settings.durable_debt:
+            return
+        owed = {grant_id: sorted(entry["causes"]) for grant_id, entry in sorted(self._pending.items())
+                if entry["causes"]}
+        state = self._load_state()
+        if (state.get("owed") or {}) == owed:
+            return
+        state["owed"] = owed or None
+        try:
+            self._save_state()
+        except OSError as exc:
+            _log.warning("owed index builds not kept (%s)", type(exc).__name__)
+
+    def _restore_owed(self, now: float) -> None:
+        """At the first observation after a start: queue again what the last run owed, for every share that is
+        still an active search share, with its causes. Tries and back-off start afresh. And if the last run ended
+        inside an interest refresh (``interest_run_open``), the shares that sign interests are queued too: that
+        run may have stored new interests and never reached the request for their build. Called with the lock held.
+        """
+        if not self.settings.durable_debt:
+            return
+        state = self._load_state()
+        owed = state.get("owed") or {}
+        active = {grant_id for grant_id, _authority, policy in self._active_grants(int(now))
+                  if policy.versions.capability in RELEASABLE_SEARCH_CAPABILITIES}
+        for grant_id, causes in owed.items():
+            if grant_id not in active:
+                continue
+            entry = self._pending.setdefault(grant_id, {"causes": set(), "attempts": 0, "not_before": 0.0,
+                                                        "first_drop_at": now})
+            entry["causes"] |= set(causes)
+        if state.get("interest_run_open"):
+            try:
+                self._request_interest_rebuilds(now)
+            except Exception as exc:  # noqa: BLE001 -- class name only; the flag stays, the next start asks again
+                _log.warning("interest rebuild request at start failed (%s)", type(exc).__name__)
+            else:
+                # Asked for and kept (the request keeps what it queues): the mark has done its work.
+                state["interest_run_open"] = None
+                try:
+                    self._save_state()
+                except OSError as exc:
+                    _log.warning("interest refresh mark not cleared (%s)", type(exc).__name__)
+        self._persist_owed()
+        if self._pending:
+            self._wake.set()
+
+    def _mark_interest_run(self, running: bool) -> None:
+        """An interest refresh is about to store what it finds (True), or has asked for the builds that follow, or
+        found none to ask for (False). Kept in the state file so a process that dies in between asks at its next
+        start (``_restore_owed``). Never raises."""
+        if not self.settings.durable_debt:
+            return
+        with self._lock:
+            state = self._load_state()
+            wanted = True if running else None
+            if state.get("interest_run_open") is wanted:
+                return
+            state["interest_run_open"] = wanted
+            try:
+                self._save_state()
+            except OSError as exc:
+                _log.warning("interest refresh mark not kept (%s)", type(exc).__name__)
 
     # -- N7: restore an index a drift dropped ------------------------------
 
@@ -711,6 +807,8 @@ class RefreshLoop:
         with self._lock:
             state = self._load_state()
             restart = self._names is None
+            if restart:
+                self._restore_owed(self.clock())     # durable debt: what the last run owed, asked for again
             seen = set(state["names"]) if restart else self._names
             previous = seen | published
             self._names = names
@@ -722,6 +820,7 @@ class RefreshLoop:
                 self._observe_refresh(service, names)
                 self._observe_narrowed(service, names, restart)
                 self._persist_names(names)
+                self._persist_owed()
                 return
             causes = self._causes(service, restart)
             now = self.clock()
@@ -733,6 +832,7 @@ class RefreshLoop:
             self._observe_refresh(service, names)
             self._observe_narrowed(service, names, restart)
             self._persist_names(names)
+            self._persist_owed()
         self._wake.set()
 
     def _observe_refresh(self, service, names: set[str]) -> None:
@@ -889,6 +989,7 @@ class RefreshLoop:
                 if entry.get("running"):
                     entry["again"] = True
                     entry.setdefault("again_causes", set()).add("facts_changed")
+            self._persist_owed()   # before the caller keeps the new fact digest, which would hide the move
         if grants:
             self._wake.set()
         return len(grants)
@@ -936,6 +1037,7 @@ class RefreshLoop:
                 entry = self._pending.setdefault(grant_id, {"causes": set(), "attempts": 0, "not_before": 0.0,
                                                             "first_drop_at": now})
                 entry["causes"].add("goal_field_changed")
+            self._persist_owed()
         if grants:
             self._wake.set()
         return len(grants)
@@ -1040,6 +1142,7 @@ class RefreshLoop:
                         and _file_state(index_path(self.root, grant_id)) == state):
                     self._pending.pop(grant_id, None)
                     del due[grant_id]
+            self._persist_owed()
             if not due:
                 return None
             if any(not _refresh_only(entry) for entry in due.values()):
@@ -1103,6 +1206,7 @@ class RefreshLoop:
                     else:
                         entry["not_before"] = self.clock() + min(
                             self.settings.backoff * 2 ** (entry["attempts"] - 1), self.settings.max_backoff)
+                self._persist_owed()   # after each build, so a process killed mid-pass still owes exactly the rest
             grants.append(RestoredGrant(grant_id=grant_id, policy_hash=policy_hash, state=state, member_count=count))
         with self._lock:
             self._signals = self._current_signals(service)
@@ -1442,6 +1546,7 @@ class RefreshLoop:
         if self._worker_object().running():
             return None  # the owner's own pass; the interval brings this back once it is done
         self._note_interest_run(now)
+        self._mark_interest_run(True)   # durable debt: open until the builds that follow are asked for (below)
         counts = dict(inserted=0, closed=0, unchanged=0, digest_only=0, pending=0, assessed=0, unresolved=0, short=False)
         if self.settings.relabels:
             counts.update(relabel_pending=0, relabel_calls=0, relabelled=0)
@@ -1452,11 +1557,15 @@ class RefreshLoop:
             state = "failed"
         short = counts.pop("short")   # a label or a second try the budget did not reach
         requested = 0
+        asked = True
         if counts["assessed"] or counts["inserted"] or counts["closed"]:
             try:
                 requested = self._request_interest_rebuilds(self.clock())
             except Exception as exc:  # noqa: BLE001 -- class name only
                 _log.warning("interest rebuild request failed (%s)", type(exc).__name__)
+                asked = False
+        if asked:
+            self._mark_interest_run(False)   # asked for (and kept, `_persist_owed`), or nothing to ask for
         receipt = InterestRefreshReceipt(version=RECEIPT_VERSION, action="interest_refresh", actor="node_system",
                                          cause_class=cause, started_at=now, finished_at=int(self.clock()), state=state,
                                          budget=budget, budget_exhausted=short or counts["pending"] > budget,
@@ -1496,6 +1605,7 @@ class RefreshLoop:
                 entry = self._pending.setdefault(grant_id, {"causes": set(), "attempts": 0, "not_before": 0.0,
                                                             "first_drop_at": now})
                 entry["causes"].add("interest_changed")
+            self._persist_owed()
         if grants:
             self._wake.set()
         return len(grants)
