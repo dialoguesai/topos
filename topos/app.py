@@ -744,6 +744,15 @@ async def startup_event() -> None:
         state.engine_presence_task = asyncio.create_task(_presence_loop())
     start_runtime_update_monitor()
     start_update_hotkey_listener()
+    try:
+        # One log line saying what this start cost (topos/start_report.py): written when the start has settled, or
+        # two minutes from here. Seconds, megabytes and counts only. Off with TOPOS_START_REPORT=off.
+        from . import start_report
+
+        if start_report.enabled():
+            _spawn_background(start_report.watch(), name="start-report")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Start report at startup failed (non-fatal): %s", type(e).__name__)
 
     # Upgrade runner: plan/stamp cheaply, but defer heavy re-derivation until the
     # UI can bootstrap (CP connected + grace). Fresh installs stamp-and-skip.

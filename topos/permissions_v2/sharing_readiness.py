@@ -32,6 +32,7 @@ Every name here is a count, a code or one of the node's own grant ids; nothing a
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 import time
 from pathlib import Path
@@ -198,6 +199,25 @@ def in_hand() -> tuple[dict, dict, bool, int]:
         running = {kind: number for kind, number in _running.items() if number > 0}
         owed = 0 if _expected is None else sum(1 for name in _expected if name not in _served)
         return queued, running, _backlog_pass, owed
+
+
+def index_counts() -> tuple[int, int, int, int] | None:
+    """For the start report (``topos/start_report.py``): how many shares should have an index, and of those how
+    many are proven served, have no index file at all, or have a file not proven yet. None while the grants are not
+    known. This module's memory and one ``stat`` per expected file; no file is opened and nothing is queried."""
+    with _lock:
+        if _expected is None or _root is None:
+            return None
+        root, names, served = _root, list(_expected), set(_served)
+    proven = sum(1 for name in names if name in served)
+    missing = 0
+    for name in names:
+        if name not in served:
+            try:
+                missing += not os.path.exists(os.path.join(root, name))
+            except OSError:
+                pass
+    return len(names), proven, missing, len(names) - proven - missing
 
 
 # -- the object -----------------------------------------------------------------------------------------------------

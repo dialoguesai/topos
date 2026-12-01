@@ -41,6 +41,13 @@ The machine-readable twin of each release is
   this machine only and never from a browser page. On the first the node says goodbye (`system_sleep`) and holds
   its socket closed until the machine has slept and woken (the wake notice, the clocks, or 120 s with no sleep);
   on the second it connects at once. No shell calls them yet.
+- **A start report.** `[P]` One log line per process, `start_report …`, written when the start has settled (ten
+  quiet seconds after the first request somebody made was answered) or two minutes after startup, whichever is
+  first: seconds from the process's start to the database open, the first migrated connection, the first
+  `engine_register` and the first answered request; peak memory at the register and at the report (and memory
+  now, on Linux); CPU seconds; share indexes proven, missing and not yet proven; index builds run. Numbers and a
+  few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
+  measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
 
 ## [1.5.61] — 2026-11-30
 

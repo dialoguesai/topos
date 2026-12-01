@@ -16,7 +16,7 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from . import idle_sleep, process_start
+from . import idle_sleep, process_start, start_report
 from .config.settings import settings
 from .permissions_v2 import answer_gate, away_config
 from .core.connection_resilience import (
@@ -824,6 +824,10 @@ class ControlPlaneClient:
             task.add_done_callback(self._on_inbound_task_done)
 
     def _on_inbound_task_done(self, task: asyncio.Task) -> None:
+        if task not in self._fast_inbound_tasks:
+            # The first request somebody made that this process finished handling (topos/start_report.py). Not the
+            # fast lane's: those are mostly the control plane's own timer reads.
+            start_report.mark("first_answer")
         self._inbound_tasks.discard(task)
         self._fast_inbound_tasks.discard(task)
 
@@ -1270,6 +1274,7 @@ class ControlPlaneClient:
             self._register_timed = True
             logger.info("engine_register sent %.1fs after the process started",
                         time.monotonic() - process_start.MONOTONIC)
+            start_report.mark("register")
         return sent
 
     # -- idle sleep (PRD_TOPOS_ASLEEP_STATE §4.3; what counts as idle: topos/idle_sleep.py) ------------------------
