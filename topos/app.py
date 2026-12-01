@@ -364,10 +364,21 @@ async def startup_event() -> None:
             logger.info("torch is not imported at startup; the first model load bounds its threads")
     except Exception:  # noqa: BLE001 — never block startup on a tuning call
         logger.debug("torch runtime configuration skipped", exc_info=True)
+    from . import start_gate
+
     # Scope-shadow warm, deliberately HERE: before any request and before the accelerator
     # models load. Loading the head mid-request instead put a 265 MB load in flight next
     # to live Metal work. No-ops unless shadow is armed; never raises.
-    await asyncio.to_thread(_warm_scope_shadow)
+    # With the start gate on it waits its turn instead (topos/start_gate.py): the gate lets it go only once no
+    # request has been in hand for the quiet time, which is the same "not next to a request" by another route.
+    if start_gate.enabled():
+        async def _warm_scope_shadow_after_the_gate() -> None:
+            await start_gate.wait_async("scope_shadow")
+            await asyncio.to_thread(_warm_scope_shadow)
+
+        _spawn_background(_warm_scope_shadow_after_the_gate(), name="startup-scope-shadow")
+    else:
+        await asyncio.to_thread(_warm_scope_shadow)
     # Tests may inject an in-memory connection before startup.
     # Avoid initializing file-backed services in that case.
     if state.db_conn is None:
@@ -493,6 +504,7 @@ async def startup_event() -> None:
                     return count
 
                 try:
+                    await start_gate.wait_async("pipeline_recovery")   # at once with the gate off
                     recovered = await asyncio.to_thread(_run)
                     if recovered:
                         logger.info("Recovered stale pipeline jobs on startup: count=%s", recovered)
@@ -574,6 +586,7 @@ async def startup_event() -> None:
             try:
                 from .sanitization.prewarm import prewarm_sanitization_models
 
+                await start_gate.wait_async("sanitization_prewarm")   # at once with the gate off
                 await asyncio.to_thread(prewarm_sanitization_models)
             except Exception as prewarm_exc:  # noqa: BLE001
                 logger.warning("Sanitization prewarm at startup failed (non-fatal): %s", prewarm_exc)
@@ -625,6 +638,8 @@ async def startup_event() -> None:
             await asyncio.to_thread(_mint_local_identity)
         except Exception as e:  # noqa: BLE001
             logger.warning("Local identity at startup failed (non-fatal): %s", type(e).__name__)
+        # No control plane to register with: for the start gate this node is "registered" from here.
+        start_gate.note_register()
         logger.info("Local-only mode: no account connected; the control plane is not contacted.")
     elif settings.topos_control_plane_url:
         if settings.hosted_pool_lease_enabled:
@@ -754,6 +769,8 @@ async def startup_event() -> None:
         # two minutes from here. Seconds, megabytes and counts only. Off with TOPOS_START_REPORT=off.
         from . import start_report
 
+        start_report.settled_by(start_gate._report_settled)   # the gate's word with the gate on, else the report's
+        start_report.note("gate", "on" if start_gate.enabled() else "off")
         if start_report.enabled():
             _spawn_background(start_report.watch(), name="start-report")
     except Exception as e:  # noqa: BLE001
@@ -776,11 +793,15 @@ async def startup_event() -> None:
             # handle used to be discarded, so nothing could reap the thread even
             # if it wanted to.
             state.upgrade_runner_stop = threading.Event()
+            # With the start gate on, "ready" is the gate letting the runner go, which already is the wait the
+            # grace stood for; and the runner must not give up on "ready" before the gate's own ceiling.
+            _gated = start_gate.enabled()
             state.upgrade_runner_thread = _start_upgrades(
                 _upgrade_conn,
                 ready_event=_upgrade_ready,
-                ui_grace_s=_upgrade_ui_grace(),
-                ready_timeout_s=_upgrade_ready_timeout(),
+                ui_grace_s=0.0 if _gated else _upgrade_ui_grace(),
+                ready_timeout_s=(_upgrade_ready_timeout() + start_gate.settle_max_seconds() + 60.0
+                                 if _gated else _upgrade_ready_timeout()),
                 stop_event=state.upgrade_runner_stop,
             )
 
@@ -790,6 +811,7 @@ async def startup_event() -> None:
                         await state.control_plane_client.wait_until_connected(
                             timeout_s=_upgrade_ready_timeout()
                         )
+                    await start_gate.wait_async("upgrades")   # at once with the gate off
                 except Exception as ready_exc:  # noqa: BLE001
                     logger.debug("Upgrade UI-ready wait ended: %s", ready_exc)
                 finally:

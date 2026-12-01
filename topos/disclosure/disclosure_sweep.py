@@ -368,8 +368,10 @@ async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
     ``verify_every`` seconds. Stops between calls when the runtime is shutting down; never raises."""
     from ..runtime_shutdown import is_shutdown_requested
 
-    if delay:
-        await asyncio.sleep(delay)
+    from .. import start_gate
+
+    # Its own fixed delay, or with the start gate on the gate's word in its place (topos/start_gate.py).
+    await start_gate.after_start("disclosure_sweep", delay)
     last_verify: Optional[float] = None
     while not is_shutdown_requested():
         started = clock()

@@ -372,6 +372,10 @@ class Runtime:
         stop = self._sweeper_stop
 
         def loop():
+            from topos import start_gate
+            # Serve first (topos/start_gate.py): with the start gate on, the first full sweep waits until the start
+            # has settled. A request never waits for a sweep: it makes its own checks of its own share's index.
+            start_gate.wait("index_sweep", stop=stop.is_set)
             while not stop.wait(interval):
                 index = self._message_search_index
                 if index is not None:

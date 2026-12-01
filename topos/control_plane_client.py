@@ -16,7 +16,7 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from . import idle_sleep, process_start, start_report
+from . import idle_sleep, process_start, start_gate, start_report
 from .config.settings import settings
 from .permissions_v2 import answer_gate, away_config
 from .core.connection_resilience import (
@@ -822,6 +822,11 @@ class ControlPlaneClient:
                 task.add_done_callback(lambda _done: answer_gate.owner_frame_ended())
             self._inbound_tasks.add(task)
             task.add_done_callback(self._on_inbound_task_done)
+            if start_gate.pending():
+                # The start gate (topos/start_gate.py): a request somebody made holds background work back while
+                # it is in hand. The fast lane above never counts, as for idle sleep. One read once it has settled.
+                start_gate.request_began()
+                task.add_done_callback(lambda _done: start_gate.request_ended())
 
     def _on_inbound_task_done(self, task: asyncio.Task) -> None:
         if task not in self._fast_inbound_tasks:
@@ -1275,6 +1280,7 @@ class ControlPlaneClient:
             logger.info("engine_register sent %.1fs after the process started",
                         time.monotonic() - process_start.MONOTONIC)
             start_report.mark("register")
+            start_gate.note_register()
         return sent
 
     # -- idle sleep (PRD_TOPOS_ASLEEP_STATE §4.3; what counts as idle: topos/idle_sleep.py) ------------------------

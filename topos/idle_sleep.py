@@ -43,7 +43,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Optional
 
-from . import process_start
+from . import process_start, start_gate
 
 EXIT, DISCONNECT = "exit", "disconnect"
 ACTIONS = (EXIT, DISCONNECT)
@@ -151,7 +151,10 @@ class LocalRequestWakes:
 
     The node is reached locally over HTTP, on its port or its owner socket (both serve this app), so "a local
     request" is any HTTP request that is not one of the supervision reads above. While the node is awake, which
-    is always unless ``TOPOS_IDLE_SLEEP_ACTION=disconnect`` put it to sleep, this costs one attribute read."""
+    is always unless ``TOPOS_IDLE_SLEEP_ACTION=disconnect`` put it to sleep, this costs one attribute read.
+
+    The same test feeds the start gate (``topos/start_gate.py``): while a start is still being gated, such a
+    request counts as in hand until it is answered. Off, or once the start has settled, one more attribute read."""
 
     def __init__(self, app):
         from .core import state
@@ -162,10 +165,22 @@ class LocalRequestWakes:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             client = self._state.control_plane_client
-            if getattr(client, "asleep", False) is True:
+            asleep = getattr(client, "asleep", False) is True
+            gated = start_gate.pending()
+            if asleep or gated:
                 path = str(scope.get("path") or "")
                 if path not in SUPERVISION_PATHS and not path.startswith(SUPERVISION_PREFIX):
-                    client.note_local_activity("a local request")
+                    if asleep:
+                        client.note_local_activity("a local request")
+                    if gated:
+                        # The start gate: a local request somebody made holds background work back while it is
+                        # in hand, as a control-plane one does (topos/start_gate.py).
+                        start_gate.request_began()
+                        try:
+                            await self.app(scope, receive, send)
+                        finally:
+                            start_gate.request_ended()
+                        return
         await self.app(scope, receive, send)
 
 

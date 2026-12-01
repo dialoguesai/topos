@@ -971,6 +971,12 @@ async def _worker_loop(
     from ..features.entities.rebuild_subprocess import accepting as rebuild_children_accepted
     from ..runtime_shutdown import ShutdownInterrupt
 
+    from .. import start_gate
+
+    # Serve first (topos/start_gate.py): with the start gate on, a lane queues its catch-ups and makes its first
+    # claim only once the start has settled. A write delivered meanwhile is stored by its own request, and its job
+    # waits here with the rest. At once with the gate off, and for a lane started after the start has settled.
+    await start_gate.wait_async("pipeline_workers")
     idle_delay = idle_seconds
     next_debt_sweep = 0.0
     if sweep_debts and _enabled():

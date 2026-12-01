@@ -734,7 +734,12 @@ async def run_scheduler_loop(
         summary["proof"] = _prove_when_due()
         return summary
 
-    await asyncio.sleep(startup_delay_seconds)
+    from .. import start_gate
+
+    if start_gate.enabled():      # the gate's word in place of the fixed delay (topos/start_gate.py)
+        await start_gate.wait_async("local_sync_scheduler")
+    else:
+        await asyncio.sleep(startup_delay_seconds)
     while True:
         try:
             summary = await asyncio.to_thread(_tick)

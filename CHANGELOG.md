@@ -58,6 +58,19 @@ The machine-readable twin of each release is
   The start report gains `torch_loaded` and `models_loaded`. Tests:
   `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
   constructor in the package to the model cache's loaders.
+- **A start gate, off by default: serve first.** `[P]` With `TOPOS_START_GATE=on`, the work a start used to
+  begin on fixed delays waits until the start has settled: the first `engine_register` is out and no request a
+  person made has been in hand for `TOPOS_START_QUIET_SECONDS` (10), or `TOPOS_START_SETTLE_MAX_SECONDS` (120)
+  have passed since the register (since the process started, on a node that never registered). It then lets the
+  starters go two seconds apart, in order: builds of shares with no index, the refresh loop, pipeline recovery
+  and the graph reconcile, the pipeline lanes and their catch-up queueing, the first full index sweep, the
+  upgrade runner's heavy steps, the NSFW and PII sweeps, the two schedulers, the scope head's warm and the
+  privacy filter's load. Not held back: opening the database, connecting, registering, loading the sharing
+  runtime, the start-up basis check of each share's index, and storing a delivered write. "A request a person
+  made" is idle sleep's test (a control-plane request outside the fast lane; a local request that is not a
+  supervision read). Once settled it stays settled. It decides only when background work may begin; nothing
+  that decides what a request receives reads it. Off, every starter keeps its own fixed delay. The start report
+  gains `gate`, `settled_s` and `settled_by`. Tests: `tests/topos/test_start_gate.py`.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured

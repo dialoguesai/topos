@@ -266,6 +266,10 @@ class IndexRebuilds:
             self._cond.wait(max(0.0, min(waits)) if waits else None)
 
     def _run(self) -> None:
+        from .. import start_gate
+        # Serve first (topos/start_gate.py): with the start gate on, the builds a start asked for (shares with no
+        # index) begin once the start has settled, ahead of everything else it holds back. They stay owed meanwhile.
+        start_gate.wait("missing_index_builds", stop=lambda: self._closed)
         while True:
             with self._cond:
                 grant_id = self._next()

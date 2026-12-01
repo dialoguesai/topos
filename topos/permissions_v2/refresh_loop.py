@@ -1728,8 +1728,13 @@ def start_at_startup(*, delay: float = 60.0) -> bool:
             return generation == _startup_generation
 
     def run():
+        from .. import start_gate
         started = time.monotonic()
         state: dict = {}
+        # Serve first (topos/start_gate.py): with the start gate on, the loop starts when the gate lets it go, in
+        # place of the fixed delay. The basis checks below are not held back: they are what lets a shared question
+        # be answered, and the builds they ask for wait on the gate themselves (index_rebuilds.py).
+        gated = start_gate.enabled()
         while settings.restore and watching():
             try:
                 from .runtime import get_runtime
@@ -1738,12 +1743,21 @@ def start_at_startup(*, delay: float = 60.0) -> bool:
                 _log.debug("start-up index restore waits: %s", exc.code)
             except Exception as exc:  # noqa: BLE001 -- class name only; the loop still starts after the delay
                 _log.warning("start-up index restore failed (%s)", type(exc).__name__)
+            if gated:
+                if start_gate.released("owed_index_builds") or _startup_stop.wait(STARTUP_TICK):
+                    break
+                continue
             remaining = started + delay - time.monotonic()
             if remaining <= 0 or _startup_stop.wait(min(STARTUP_TICK, remaining)):
                 break
-        remaining = started + delay - time.monotonic()
-        if remaining > 0 and _startup_stop.wait(remaining):
-            return
+        if gated:
+            start_gate.wait("owed_index_builds", stop=lambda: _startup_stop.is_set() or not watching())
+            if _startup_stop.is_set():
+                return
+        else:
+            remaining = started + delay - time.monotonic()
+            if remaining > 0 and _startup_stop.wait(remaining):
+                return
         if not watching():
             return
         try:
