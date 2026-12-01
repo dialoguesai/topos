@@ -88,6 +88,16 @@ The machine-readable twin of each release is
   would have come had the process never stopped. Another layer version, a time in the future, an unreadable
   value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
   Tests: `tests/topos/test_disclosure_verify_kept.py`.
+- **Idle sleep finishes a build it started, and is no longer held awake for good by one that cannot be made.**
+  `[P]` `TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS` (1800; read only while idle sleep is on). A share that should
+  have an index and is not proven served counts as work in hand for that long from when this process first saw
+  it owed, per share, starting again if it is served and later owed again. After that it is a recorded debt: the
+  node may ask to sleep, the log says how many it asked with, readiness goes on naming the share
+  (`unserved_grants`, `catching_up`), and the next start takes its build up again. With the bound on, a
+  share-index build that is running (the build slot is held) is work in hand too, so a sleep never cuts one;
+  and so is a start that the start gate has not yet settled. At 0 the rule is the one from before: an owed index
+  keeps the node awake for ever and a running build is not read. Nothing new is sent to the control plane.
+  Tests: `tests/topos/test_idle_sleep_owed_indexes.py`.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured

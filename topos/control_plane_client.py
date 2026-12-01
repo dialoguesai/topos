@@ -1360,6 +1360,10 @@ class ControlPlaneClient:
         # Noted before the send: the decision can be read while the send is still being written.
         timer.asked(request_id, now, routine_due_at)
         logger.info("idle sleep: nothing in hand for %.0fs; asking the control plane", idle_for)
+        if work.indexes_in_debt:
+            # A count only. Readiness goes on naming the shares, and the next start takes their builds up again.
+            logger.warning("idle sleep: asking with %d share index(es) still owed after %ds without a build",
+                           work.indexes_in_debt, work.owed_index_max_seconds)
         if not await self._send_ws_json(ws, {"id": request_id, "type": "engine_sleep_request", "payload": payload}):
             timer.stay(self._monotonic())
 
