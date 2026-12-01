@@ -9,6 +9,10 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Fixed
+
+- `[O]` Local Ollama routine calls can use unused model-slot wait time to finish long prompts and replies. With default settings, generation can take up to ten minutes within the existing fifteen-minute node work budget.
+
 ## [1.5.61] — 2026-11-30
 
 ### Added
