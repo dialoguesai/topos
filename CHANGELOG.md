@@ -108,6 +108,12 @@ The machine-readable twin of each release is
   reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
   source to hold that. Both act only on the database file the process has open, never on a default path.
   Tests: `tests/topos/test_stop_state.py`.
+- **A pin on what every share index's basis binds.** `[P]` `tests/topos/test_index_basis_pin.py` fails when a
+  change moves the index format, the member-vector rule, the review guard's version, a rubric's or the
+  assessment model's revision, a fact catalog, the Off-limits closure's version or revision contract, the
+  protection clock's contract, or the set of fields a basis carries. Each of those makes every index built
+  before it stale at the next start, with each share refused until its index is rebuilt. That stays; the pin
+  makes it deliberate, and its message asks for a changelog note. It changes nothing an index is judged by.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured
