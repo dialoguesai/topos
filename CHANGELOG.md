@@ -23,7 +23,8 @@ The machine-readable twin of each release is
   `tests/topos/test_presence_backlog.py`.
 - **Idle sleep, off by default.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, a node with no work in hand for
   that long sends `engine_sleep_request` (`idle_seconds`, `jobs_running`, `inflight`, `next_routine_due_at`) and
-  acts on the `engine_sleep_decision` with the same id. Work in hand is a request waiting for a handler slot, one
+  acts on the `engine_sleep_decision` with the same id. Work in hand is a request waiting for a handler slot (and
+  any such request from the moment it arrives, however quickly it is served), one
   of the owner's own interactive requests, a share's answer job, a pipeline job queued or running, the
   share-index catch-up pass, or a share index still owed. The control plane's timer reads (its routine scheduler,
   the open app's health probe) are not, or no node would ever be idle. `stay`, or no answer within 15 s, starts

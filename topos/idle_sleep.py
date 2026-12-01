@@ -16,7 +16,9 @@ type. The control plane sends every connected node small requests on a timer whe
 (its routine scheduler's reads every 60 s, the open app's health probe, device and readiness reads), so a clock
 that any request reset would never run out. Work in hand is:
 
-- a request of the control plane's waiting for or holding a handler slot (the client counts these itself);
+- a request of the control plane's waiting for or holding a handler slot (the client counts these itself), and any
+  such request from the moment it arrives, however quickly it is served: a search for someone the owner shares with
+  is over between two checks, and a node in steady use by other people must not read as idle;
 - one of the owner's own interactive requests in flight (``answer_gate.owner_frames``);
 - a share's answer job queued or running (``answer_gate.active``);
 - a pipeline job queued or running: imports, inbox deliveries, syncs, enrichment, catch-ups

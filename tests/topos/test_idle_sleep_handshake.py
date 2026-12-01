@@ -242,6 +242,40 @@ async def test_a_request_that_needs_a_handler_slot_is_work_in_hand(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_request_somebody_made_is_activity_even_when_it_is_over_between_two_checks(monkeypatch):
+    """A search for someone the owner shares with is served in a fraction of the check interval. Sampled only
+    while in flight it would never be seen, and a node in steady use by other people would be let sleep."""
+    client, state, clock, ws = _unit(monkeypatch)
+    for n in range(20):                                   # twenty minutes of one quick search a minute
+        clock.advance(60)
+        await client._schedule_inbound_message(ws, {"id": f"s-{n}", "type": "permissions_v2_message_search"})
+        await asyncio.gather(*client._inbound_tasks)
+        await asyncio.sleep(0)
+        await client._idle_check()                        # nothing in flight at any check
+        assert not _requests(ws), "a node in use was judged idle"
+    clock.advance(IDLE - 1)                               # the searches stop
+    await client._idle_check()
+    assert not _requests(ws)
+    clock.advance(1)
+    await client._idle_check()
+    assert len(_requests(ws)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_between_asking_and_the_decision_keeps_the_node_awake_though_it_is_already_over(monkeypatch):
+    client, state, clock, ws = _unit(monkeypatch, action="disconnect")
+    request = await _idle_then_ask(client, clock, ws)
+    clock.advance(1)
+    await client._schedule_inbound_message(ws, {"id": "quick", "type": "permissions_v2_message_search"})
+    await asyncio.gather(*client._inbound_tasks)
+    await asyncio.sleep(0)
+    await client._schedule_inbound_message(ws, _decision(request["id"], "sleep"))
+    await client._sleep_task
+    assert not ws.closed and not client.asleep and not client._draining
+    assert not [frame for frame in ws.sent if json.loads(frame).get("type") == "engine_goodbye"]
+
+
+@pytest.mark.asyncio
 async def test_the_control_planes_timer_reads_are_not_activity(monkeypatch):
     """The routine scheduler's read every minute and the open app's health probe must not keep a node awake: one
     that came and went changes nothing, and one in flight at a check only moves the ask to the next check."""

@@ -763,6 +763,14 @@ class ControlPlaneClient:
             # never the request handler's, and it is never answered (a stop's refusal below included).
             self._on_sleep_decision(data)
             return
+        timer = self._idle_timer
+        if timer is not None and msg_type not in _FAST_INBOUND_MESSAGE_TYPES and msg_type != "ping":
+            # Idle sleep: a request somebody made is activity from the moment it arrives, however quickly it is
+            # served. The idle check only samples what is in flight every few seconds, and a search for someone the
+            # owner shares with is over in a fraction of one: sampled alone, a node in steady use by other people
+            # would read as idle and be let sleep under them. The fast lane is left out because it is mostly the
+            # control plane's own timer reads, sent whether or not anyone is using the node (topos/idle_sleep.py).
+            timer.busy(self._monotonic())
         if self._draining and msg_type not in _FAST_INBOUND_MESSAGE_TYPES and msg_type != "ping":
             # R-N154 M2: the node is stopping. Refuse at once, so the asker hears now rather than at a timeout.
             request_id = data.get("id")
@@ -1375,7 +1383,10 @@ class ControlPlaneClient:
         if ws is None or self._draining or self._stop.is_set() or self._asleep:
             return
         work = self._read_local_work()
-        if (work is None or work.in_hand or work.owner_idle_seconds < timer.seconds or self._asks_in_flight() > 0):
+        # `idle_since` past the request: a request arrived, or work was seen in hand, after the node asked.
+        used_since_asking = timer.requested_at is not None and timer.idle_since > timer.requested_at
+        if (work is None or work.in_hand or work.owner_idle_seconds < timer.seconds or self._asks_in_flight() > 0
+                or used_since_asking):
             logger.info("idle sleep: work arrived before the decision; staying awake")
             timer.stay(self._monotonic())
             return
