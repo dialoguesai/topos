@@ -169,6 +169,142 @@ class TestApplyReportsTheTruth:
         assert apply_package_update() is True
 
 
+class TestReinstallKeepsTheInstalledExtras:
+    """The pinned path reinstalls by name, and a bare name drops every extra.
+
+    On 30 Nov 2026 the app's updater moved `topos-node[telemetry]==1.5.60` to
+    1.5.61 and left the node without its OpenTelemetry exporter.
+    """
+
+    _RUNNING = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+    @staticmethod
+    def _record_uv(monkeypatch):
+        monkeypatch.setattr("topos.runtime_update.resolve_uv_binary", lambda: "/usr/bin/uv")
+        calls = []
+
+        class Result:
+            returncode = 0
+            stdout = "Installed topos-node 1.5.61"
+            stderr = ""
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return Result()
+
+        monkeypatch.setattr(runtime_update.subprocess, "run", run)
+        versions = iter(["1.5.60", "1.5.61"])
+        monkeypatch.setattr(runtime_update, "_installed_version_on_disk", lambda *a: next(versions))
+        return calls
+
+    def _reinstall(self, requirement: str) -> list[str]:
+        return ["/usr/bin/uv", "tool", "install", "--force", "--upgrade", "--python", self._RUNNING, requirement]
+
+    def test_pinned_receipt_with_extras_keeps_them(self, tmp_path, monkeypatch):
+        # The shape uv writes for `uv tool install 'topos-node[telemetry]==1.5.60'`.
+        _write_receipt(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "topos-node", extras = ["telemetry"], specifier = "==1.5.60" }]\n'
+            'python = "3.12"\n'
+            'entrypoints = [\n    { name = "topos-node", install-path = "/Users/x/.local/bin/topos-node" },\n]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node[telemetry]")]
+
+    def test_every_extra_is_kept_in_the_order_uv_recorded(self, tmp_path, monkeypatch):
+        _write_receipt(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "topos-node", extras = ["telemetry", "dev.tools", "x_y"], '
+            'specifier = "==1.5.60" }]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node[telemetry,dev.tools,x_y]")]
+
+    def test_pinned_receipt_without_extras_reinstalls_the_bare_name(self, tmp_path, monkeypatch):
+        _write_receipt(tmp_path, '[tool]\nrequirements = [{ name = "topos-node", specifier = "==1.5.60" }]\n')
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node")]
+
+    def test_unpinned_receipt_with_extras_still_takes_the_upgrade_path(self, tmp_path, monkeypatch):
+        # `uv tool upgrade` keeps the receipt's extras itself; the command is unchanged.
+        _write_receipt(tmp_path, '[tool]\nrequirements = [{ name = "topos-node", extras = ["telemetry"] }]\n')
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [["/usr/bin/uv", "tool", "upgrade", "topos-node"]]
+
+    def test_another_packages_extras_are_not_borrowed(self, tmp_path, monkeypatch):
+        _write_receipt(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "topos-node", specifier = "==1.5.60" }, '
+            '{ name = "other-tool", extras = ["telemetry"] }]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node")]
+
+    @pytest.mark.parametrize(
+        "extras",
+        [
+            '"telemetry"',  # a string, not a list
+            "42",
+            "[1, 2]",
+            '["tele metry"]',
+            '["x] @ file:///tmp/evil"]',
+            '["telemetry]; rm -rf ~"]',
+            '[""]',
+            '["-telemetry"]',
+            "{ a = 1 }",
+        ],
+    )
+    def test_a_malformed_extras_value_is_ignored(self, tmp_path, monkeypatch, extras):
+        _write_receipt(
+            tmp_path,
+            f'[tool]\nrequirements = [{{ name = "topos-node", extras = {extras}, specifier = "==1.5.60" }}]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node")]
+
+    def test_one_bad_extra_does_not_cost_the_good_ones(self, tmp_path, monkeypatch):
+        _write_receipt(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "topos-node", extras = ["telemetry", "bad name"], '
+            'specifier = "==1.5.60" }]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node[telemetry]")]
+
+    def test_a_receipt_that_is_not_toml_still_updates(self, tmp_path, monkeypatch):
+        # The specifier regex still finds the pin; the extras are lost, the update is not.
+        _write_receipt(tmp_path, '[tool\nrequirements = [{ name = "topos-node", extras = ["telemetry"], '
+                       'specifier = "==1.5.60" }]\n')
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update() is True
+        assert calls == [self._reinstall("topos-node")]
+
+    @pytest.mark.parametrize(
+        "receipt",
+        [
+            "",
+            "[tool\n",
+            "tool = 5\n",
+            "[tool]\nrequirements = 5\n",
+            '[tool]\nrequirements = ["topos-node"]\n',
+            '[tool]\nrequirements = [{ extras = ["telemetry"] }]\n',
+        ],
+    )
+    def test_receipt_extras_reads_nothing_from_a_damaged_receipt(self, receipt):
+        assert runtime_update._receipt_extras(receipt) == []
+
+    def test_receipt_extras_matches_the_name_as_uv_normalises_it(self):
+        receipt = '[tool]\nrequirements = [{ name = "Topos_Node", extras = ["telemetry", "telemetry"] }]\n'
+        assert runtime_update._receipt_extras(receipt) == ["telemetry"]
+
+
 class TestUpdateMovesTheInterpreterWhenTheReleaseNeedsIt:
     """`uv tool upgrade` keeps a tool on its interpreter and calls that success.
 
@@ -228,6 +364,18 @@ class TestUpdateMovesTheInterpreterWhenTheReleaseNeedsIt:
         assert apply_package_update(requires_python=f">={self._next_minor()}") is True
         assert calls == [
             ["/usr/bin/uv", "tool", "install", "--force", "--upgrade", "--python", self._next_minor(), "topos-node"]
+        ]
+
+    def test_pinned_reinstall_keeps_the_extras_and_the_moved_python(self, tmp_path, monkeypatch):
+        _write_receipt(
+            tmp_path,
+            '[tool]\nrequirements = [{ name = "topos-node", extras = ["telemetry"], specifier = "==1.5.20" }]\n',
+        )
+        calls = self._record_uv(monkeypatch)
+        assert apply_package_update(requires_python=f">={self._next_minor()}") is True
+        assert calls == [
+            ["/usr/bin/uv", "tool", "install", "--force", "--upgrade", "--python", self._next_minor(),
+             "topos-node[telemetry]"]
         ]
 
     def test_check_carries_the_requires_python_pypi_published(self, monkeypatch):

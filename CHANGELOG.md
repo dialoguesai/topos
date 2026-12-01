@@ -9,6 +9,18 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Fixed
+- **The in-app updater keeps the extras a node was installed with.** `[O]` An install pinned to a version
+  (`uv tool install 'topos-node[telemetry]==1.5.60'`) cannot be moved by `uv tool upgrade`, so the updater
+  reinstalls it with `uv tool install --force --upgrade`, and it named the bare package. uv installs exactly the
+  requirement it is given, so every extra was dropped: on 30 Nov 2026 the move to 1.5.61 left a node without its
+  OpenTelemetry exporter, and the node ran on without sending telemetry. `apply_package_update` now reads the
+  extras for `topos-node` from uv's receipt and reinstalls `topos-node[telemetry]`. Only plain extra names pass
+  (letters, digits, `-`, `_`, `.`); a bad name is skipped and logged, and a receipt that does not parse costs the
+  extras, never the update. Unpinned installs still run `uv tool upgrade`, which keeps extras itself. Checked
+  against uv 0.5.11 in a scratch tool directory: the bare-name reinstall dropped `httpx[http2]`'s `h2`, the new
+  form kept it. Test: `tests/topos/test_runtime_update.py::TestReinstallKeepsTheInstalledExtras`.
+
 ## [1.5.61] — 2026-11-30
 
 ### Added
