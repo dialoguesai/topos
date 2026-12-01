@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from ...core import state
+from ...principal import current_principal
 from ...openai_client import OpenAIError
 from ...config.settings import settings
 from ...engine.overload import provider_unavailable
@@ -87,6 +88,25 @@ def _ollama_generate_timeout() -> httpx.Timeout:
     )
 
 
+def _routine_generation_budget(read_seconds: float, elapsed: float) -> Optional[float]:
+    """Borrow unused admission time for one signed routine's non-stream Ollama call.
+
+    The stock control plane reserves 600s for admission, 300s for generation and
+    another 60s for transport. Keep that 900s work deadline even after admission
+    or a think-flag retry. Cap the extended read at twice the normal read budget.
+    """
+    principal = current_principal()
+    if not (
+        principal
+        and principal.channel == "cp_relay"
+        and principal.cls == "owner_automation"
+        and principal.client_id == "routine_executor"
+    ):
+        return None
+    remaining = local_serving.SLOT_LIMIT + min(read_seconds, 300.0) - elapsed
+    return max(0.0, min(2 * read_seconds, remaining))
+
+
 def _log_ollama_failure(
     outcome: str,
     *,
@@ -146,6 +166,7 @@ def _resolve_payload_think(payload: Dict[str, Any], *, default: Optional[bool]) 
 
 
 async def _ollama_generate(payload: Dict[str, Any]) -> Dict[str, Any]:
+    received = time.monotonic()
     prompt = payload.get("prompt") or ""
     model_raw = payload.get("model")
     model = (
@@ -181,34 +202,45 @@ async def _ollama_generate(payload: Dict[str, Any]) -> Dict[str, Any]:
     if opts:
         body["options"] = opts
     timeout = _ollama_generate_timeout()
-    logger.info(
-        "Ollama generate: model=%r base=%s prompt_chars=%d max_tokens=%s temperature=%s think=%s timeout_s=%.0f",
-        model,
-        base,
-        len(prompt),
-        max_tokens,
-        temperature,
-        think,
-        timeout.read,
-    )
     clocks = {"model": model, "stream": False, "started": started, "wall_started": wall_started}
     try:
         # One context per model, counted in flight for the host watchdog (topos/local_serving.py).
         async with local_serving.request_async(body) as body:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                r = await client.post(f"{base}/api/generate", json=body)
-                if (
-                    r.status_code >= 400
-                    and r.status_code not in (429, 503)
-                    and think is False
-                    and "disabling thinking" in (r.text or "").lower()
-                ):
-                    logger.info(
-                        "Ollama model %s rejects think=false; retrying without think flag",
-                        model,
-                    )
-                    body.pop("think", None)
+            budget = _routine_generation_budget(timeout.read, time.monotonic() - received)
+            if budget is not None:
+                timeout.read = budget
+                if budget <= 0:
+                    raise httpx.ReadTimeout("Routine generation budget exhausted during admission")
+            logger.info(
+                "Ollama generate: model=%r base=%s prompt_chars=%d max_tokens=%s temperature=%s think=%s timeout_s=%.0f",
+                model,
+                base,
+                len(prompt),
+                max_tokens,
+                temperature,
+                think,
+                timeout.read,
+            )
+            deadline = asyncio.timeout(budget)
+            try:
+                async with deadline, httpx.AsyncClient(timeout=timeout) as client:
                     r = await client.post(f"{base}/api/generate", json=body)
+                    if (
+                        r.status_code >= 400
+                        and r.status_code not in (429, 503)
+                        and think is False
+                        and "disabling thinking" in (r.text or "").lower()
+                    ):
+                        logger.info(
+                            "Ollama model %s rejects think=false; retrying without think flag",
+                            model,
+                        )
+                        body.pop("think", None)
+                        r = await client.post(f"{base}/api/generate", json=body)
+            except TimeoutError as exc:
+                if not deadline.expired():
+                    raise
+                raise httpx.ReadTimeout("Routine generation deadline exceeded") from exc
     except httpx.ConnectTimeout as exc:
         # Ahead of TimeoutException, which it also is: no connection within the
         # connect budget is a host that is off or asleep, not a slow model. The
