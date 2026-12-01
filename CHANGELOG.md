@@ -80,6 +80,14 @@ The machine-readable twin of each release is
   rebuilt it. A process that dies inside an interest refresh (`interest_run_open`) asks for those shares' builds
   at its next start. Off, the loop and its file are exactly as before. Tests:
   `tests/topos/test_cheap_restarts_durable_debt.py`.
+- **The PII sweep's full walk is every six hours, not every start; off by default.** `[P]` The disclosure sweep
+  reads and hashes every row once after startup and every six hours, but "when did the last full walk finish"
+  was a local variable, so every start made one. With `TOPOS_DISCLOSURE_VERIFY_KEPT=on`, `engine_config` keeps
+  that time and the layer version it ran under (`disclosure_sweep.verified`); a start within six hours of a
+  finished full walk under the same version begins with a pending walk, and the next full walk comes when it
+  would have come had the process never stopped. Another layer version, a time in the future, an unreadable
+  value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
+  Tests: `tests/topos/test_disclosure_verify_kept.py`.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured

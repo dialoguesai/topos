@@ -22,7 +22,9 @@ never this column, and the column is outside every reviewed surface, so writing 
   written before this module did, so nothing already current is redone.
 
 A row the sweep has redacted matches again, so an interrupted walk resumes by itself with no cursor to keep; there is
-no state in the database at all.
+no state in the database at all, with one exception that is off by default: with ``TOPOS_DISCLOSURE_VERIFY_KEPT`` on,
+``engine_config`` keeps when the last full walk finished and under which layer version (:data:`VERIFIED_KEY`), so a
+node that is started many times a day makes a full walk every :data:`VERIFY_SECONDS`, not at every start.
 
 **How.** Journal entries, then messages, then AI-chat rows (:data:`ORDER`), each newest first (descending rowid), read
 in batches with no gate held. The model runs outside the write gate, one call at a time, at most :data:`CHUNK_ROWS`
@@ -54,7 +56,9 @@ Counts only, in results and in the log: no row id or text leaves this module.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -88,6 +92,11 @@ ORDER = ("journal_entries", "conversation_messages", "ai_chat_messages", "locati
 COUNTS = ("rows", "fields_with_text", "current", "missing", "stale", "redacted", "failed", "not_written", "calls")
 
 Target = Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]
+#: ``engine_config`` key (``TOPOS_DISCLOSURE_VERIFY_KEPT``): when the last full walk finished, and the layer version
+#: it ran under. A time and a version string; nothing about any row.
+VERIFIED_KEY = "disclosure_sweep.verified"
+KEEP_ENV = "TOPOS_DISCLOSURE_VERIFY_KEPT"
+
 _REQUESTED = threading.Event()
 #: One write run at a time in this process.
 _RUN_LOCK = threading.Lock()
@@ -98,6 +107,53 @@ def request_run() -> None:
     """Ask the running sweep for a pending walk now. For writers that bypass the pipeline's privacy stage; call it
     after the rows are committed. Costs nothing when no sweep is running."""
     _REQUESTED.set()
+
+
+def keeps_verify_time() -> bool:
+    """Whether the time of the last full walk is kept across restarts. Off by default."""
+    return os.environ.get(KEEP_ENV, "").strip().lower() in {"1", "true", "on", "yes"}
+
+
+def _layer_version() -> str:
+    from ..sanitization.privacy_filter import PRIVACY_LAYER_VERSION
+
+    return str(PRIVACY_LAYER_VERSION)
+
+
+def verified_age(conn: sqlite3.Connection, *, now: float) -> Optional[float]:
+    """Seconds since the last full walk finished under THIS layer version, as ``engine_config`` keeps it. None when
+    none is kept, it ran under another version (every stored hash then reads as out of date: a full walk is owed
+    at once), or its time is not in the past (the clock went back). None always means "walk in full"."""
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='engine_config'").fetchone() is None:
+            return None
+        row = conn.execute("SELECT value FROM engine_config WHERE key=?", (VERIFIED_KEY,)).fetchone()
+        kept = json.loads(row[0]) if row is not None else None
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+    if not isinstance(kept, dict) or kept.get("version") != _layer_version():
+        return None
+    at = kept.get("at")
+    if type(at) not in (int, float) or at < 0 or at > now:
+        return None
+    return float(now - at)
+
+
+def keep_verified(conn: sqlite3.Connection, *, at: float) -> None:
+    """A full walk finished at ``at`` (epoch seconds), under this layer version. One small gated write."""
+    from ..core.state import set_engine_config_value
+
+    set_engine_config_value(conn, VERIFIED_KEY, json.dumps({"at": int(at), "version": _layer_version()},
+                                                            sort_keys=True, separators=(",", ":")))
+
+
+async def _with_connection(connect: Callable[[], Optional[sqlite3.Connection]], fn: Callable[[sqlite3.Connection], Any]):
+    """``fn`` on a worker thread with that thread's own connection; None when there is no database."""
+    def call():
+        conn = connect()
+        return None if conn is None else fn(conn)
+
+    return await asyncio.to_thread(call)
 
 
 def layer_enabled() -> bool:
@@ -363,9 +419,16 @@ async def run_at_startup(connect: Callable[[], Optional[sqlite3.Connection]], **
 async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
                     delay: float = STARTUP_DELAY_SECONDS, recheck: float = RECHECK_SECONDS,
                     verify_every: float = VERIFY_SECONDS, poll: float = POLL_SECONDS,
-                    client: Any = None, clock: Callable[[], float] = time.monotonic) -> None:
+                    client: Any = None, clock: Callable[[], float] = time.monotonic,
+                    wall: Callable[[], float] = time.time) -> None:
     """A full walk after startup, pending walks on request and on an interval, a full walk again every
-    ``verify_every`` seconds. Stops between calls when the runtime is shutting down; never raises."""
+    ``verify_every`` seconds. Stops between calls when the runtime is shutting down; never raises.
+
+    With ``TOPOS_DISCLOSURE_VERIFY_KEPT`` on, "after startup" means "unless one finished less than ``verify_every``
+    ago under this layer version" (``verified_age``): the first walk is then a pending one, and the next full walk
+    comes when it would have come had the process never stopped. Until that setting, the time of the last full walk
+    was a local variable, so every start read and hashed every row (about 5 s of reads per 111,000 rows), however
+    recently the last one had finished."""
     from ..runtime_shutdown import is_shutdown_requested
 
     from .. import start_gate
@@ -373,6 +436,15 @@ async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
     # Its own fixed delay, or with the start gate on the gate's word in its place (topos/start_gate.py).
     await start_gate.after_start("disclosure_sweep", delay)
     last_verify: Optional[float] = None
+    keeps = keeps_verify_time()
+    if keeps:
+        try:
+            age = await _with_connection(connect, lambda conn: verified_age(conn, now=wall()))
+        except Exception as exc:  # noqa: BLE001 -- unreadable: a full walk, as before
+            logger.warning("PII disclosure sweep: last full walk not read (%s)", type(exc).__name__)
+            age = None
+        if age is not None and age < verify_every:
+            last_verify = clock() - age
     while not is_shutdown_requested():
         started = clock()
         mode = "verify" if last_verify is None or started - last_verify >= verify_every else "pending"
@@ -383,6 +455,11 @@ async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
             unavailable = bool(result.get("unavailable"))
             if mode == "verify" and result.get("finished"):
                 last_verify = started
+                if keeps:
+                    try:
+                        await _with_connection(connect, lambda conn: keep_verified(conn, at=wall()))
+                    except Exception as exc:  # noqa: BLE001 -- not kept: the next start walks in full, as before
+                        logger.warning("PII disclosure sweep: last full walk not kept (%s)", type(exc).__name__)
         except Exception as exc:  # noqa: BLE001 -- the class name only, never a row
             logger.warning("PII disclosure sweep failed (%s)", type(exc).__name__)
             unavailable = True
