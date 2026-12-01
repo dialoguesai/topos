@@ -184,6 +184,22 @@ def job_running(kind: str):
             _running[kind] = max(0, _running.get(kind, 0) - 1)
 
 
+def in_hand() -> tuple[dict, dict, bool, int]:
+    """What this module's memory says the node still has to do, for the two readers outside it (the heartbeat's
+    ``backlog`` in ``engine/registration.py`` and idle sleep in ``topos/idle_sleep.py``): jobs queued by kind (a
+    kind queued on more than one lane is added up), jobs running by kind, whether the ``startup_backlog`` pass is
+    running, and how many share indexes are owed (a grant that should have one, not proven served; 0 while the
+    grants are not known yet). Memory only, under this module's own short lock, as ``build`` reads it."""
+    with _lock:
+        queued: dict = {}
+        for lane in _queued.values():
+            for kind, number in lane.items():
+                queued[kind] = queued.get(kind, 0) + number
+        running = {kind: number for kind, number in _running.items() if number > 0}
+        owed = 0 if _expected is None else sum(1 for name in _expected if name not in _served)
+        return queued, running, _backlog_pass, owed
+
+
 # -- the object -----------------------------------------------------------------------------------------------------
 
 def _search_on() -> bool:

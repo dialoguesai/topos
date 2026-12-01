@@ -88,6 +88,16 @@ class Settings(BaseSettings):
     control_plane_inbound_concurrency_limit: int = Field(16)
     control_plane_inbound_max_pending: int = Field(128)
     control_plane_presence_outbox_size: int = Field(64)
+    # Idle sleep (PRD_TOPOS_ASLEEP_STATE §4.3). 0 is off, the default for a node on the owner's own computer: the
+    # control plane cannot wake that computer, so a node asleep there answers nobody until something local wakes it.
+    # Above 0, a node with no work in hand for that many seconds asks the control plane whether it may sleep
+    # (`engine_sleep_request`) and goes only on a yes. Read through `topos.idle_sleep`, never these fields directly:
+    # a negative number reads as off and an unknown action as `exit`.
+    topos_idle_sleep_seconds: int = Field(0)
+    # What a node does once the control plane says it may sleep: `exit` (the process stops cleanly with code 0; a
+    # hosted node's container then stops) or `disconnect` (the process stays up with its control-plane socket
+    # closed until a local request or local work wakes it).
+    topos_idle_sleep_action: str = Field("exit")
     sync_cursor_retry_attempts: int = Field(3)
     sync_cursor_retry_delay_seconds: float = Field(0.5)
 

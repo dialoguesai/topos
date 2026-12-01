@@ -459,6 +459,11 @@ EXECUTORS: Dict[str, ExecutorFn] = {
     LOCAL_SYNC_KIND: _execute_local_sync,
 }
 
+#: The kinds that bring records in: an import, an inbox delivery, a source's sync. Every other kind works on what is
+#: already stored. The heartbeat's ``backlog`` (``engine/registration.py``) reports the two groups apart, as
+#: ``ingestion`` and ``jobs``, from the counts ``sharing_readiness`` already holds.
+INGESTION_KINDS: frozenset[str] = frozenset({"file_ingestion", "inbox_deferred_enrichment", LOCAL_SYNC_KIND})
+
 
 #: Kinds that run for minutes-to-hours and therefore get their own worker.
 #: The general loop is strictly serial — one claim, then ``await process_job``

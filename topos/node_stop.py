@@ -139,6 +139,66 @@ def begin_stop(reason: str = "signal") -> bool:
     return True
 
 
+#: How the serving entry point's server is asked to exit, set by that entry point (``topos-node`` and its tray).
+_exit_request: Optional[Callable[[], Any]] = None
+
+
+def set_exit_request(ask: Optional[Callable[[], Any]]) -> None:
+    """Serving entry points only, before the server starts: what ``request_exit`` calls to end the process.
+
+    uvicorn's own ``should_exit``, not a signal. A node that signals itself stops just as cleanly, but uvicorn
+    (0.44, ``Server.capture_signals``) raises a signal it handled again once it has shut down, with the earlier
+    handler back in place, so the process ends killed by SIGTERM where an idle sleep must end with code 0."""
+    global _exit_request
+    _exit_request = ask
+
+
+def serve(app: Any, **options: Any) -> None:
+    """``uvicorn.run(app, **options)`` for the foreground entry point, spelled out for the one thing ``uvicorn.run``
+    does not hand back: the server, which ``request_exit`` asks to exit. One process, no reload, as the node always
+    ran it; a server that never started still ends the process with uvicorn's own code for that."""
+    import sys
+
+    import uvicorn
+    from uvicorn.main import STARTUP_FAILURE
+
+    config = uvicorn.Config(app, **options)
+    server = uvicorn.Server(config)
+    set_exit_request(lambda: setattr(server, "should_exit", True))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        set_exit_request(None)
+        # As uvicorn.run does. The node serves on a port today; a caller that passes `uds` gets the same tidy-up.
+        if config.uds and os.path.exists(config.uds):
+            os.remove(config.uds)
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
+
+
+def request_exit(reason: str = "idle_sleep") -> bool:
+    """The node asks for its own clean exit (an accepted idle sleep with the ``exit`` action). Any thread.
+
+    The same stop a signal or the tray's Quit begins (``begin_stop``: the control-plane client first, then the
+    queue is parked and the background work stopped), then the server is asked to exit: uvicorn drains, the app's
+    shutdown runs, the entry point returns, and the process ends with code 0. True when a server was asked; a
+    process that registered none (tests, CLI commands) is stopped but stays up, and the log says so."""
+    begin_stop(reason)
+    ask = _exit_request
+    if ask is None:
+        logger.warning("node stop: %s asked the process to exit, but no server said how; it stays up, stopped", reason)
+        return False
+    try:
+        ask()
+    except Exception as exc:  # noqa: BLE001 -- the exit deadline still ends a process that could not be asked
+        logger.warning("node stop: the server could not be asked to exit (%s)", type(exc).__name__)
+        return False
+    logger.info("node stop: %s asked the process to exit", reason)
+    return True
+
+
 def _spawn_on_loop(generation: Any) -> None:
     global _task
     with _lock:

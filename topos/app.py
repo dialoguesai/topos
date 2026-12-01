@@ -89,6 +89,7 @@ from .engine.registration import (
     build_engine_register_message_async,
 )
 from .hosted_pool_lease import HostedPoolLeaseClient
+from .idle_sleep import LocalRequestWakes
 from .services.container import get_services
 from .runtime_update import (
     start_runtime_update_monitor,
@@ -121,6 +122,8 @@ app = FastAPI(
 )
 
 app.add_middleware(TelemetryMiddleware)
+# A local request ends a `disconnect` idle sleep (topos/idle_sleep.py). One attribute read while the node is awake.
+app.add_middleware(LocalRequestWakes)
 
 
 def _log_runtime_banner() -> None:
@@ -691,6 +694,9 @@ async def startup_event() -> None:
             handler=_relay_dispatch,
             verify_ssl=settings.control_plane_verify_ssl,
         )
+        # An accepted idle sleep with the `exit` action ends the node as a signal does, then asks the server to exit
+        # (node_stop.request_exit). Off unless TOPOS_IDLE_SLEEP_SECONDS is above 0.
+        state.control_plane_client.on_idle_exit = lambda: node_stop.request_exit("idle_sleep")
 
         # Seed before connecting so the first CP poll can fall back: a get_device_info the app loop does not answer
         # in 5 s is answered from this snapshot. The 5s snapshot path used to wait forever when this was empty.

@@ -9,6 +9,38 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Added
+- **A node that leaves on purpose says so.** `[P]` A graceful stop, a crash and a dropped network all reached the
+  control plane as the same closed socket. The control-plane client now sends `engine_goodbye` (`reason`:
+  `stopping`, `idle` or `system_sleep`; no `status`) after its drain and before its close, on both stop paths; a
+  goodbye that cannot be sent within 2 s is skipped and the stop goes on. `engine_register` and `engine_heartbeat`
+  gain the capability `presence_goodbye_v1`, `process_started_at` (fixed for the life of the process) and `backlog`
+  (`{"ingestion": n, "jobs": n}`: pipeline jobs queued or running, from the counts each lane already keeps in
+  memory; a count that cannot be read is left out). A client that finds the wall clock 30 s or more ahead of the
+  monotonic clock (the machine was suspended) ends its reconnect backoff at once and puts
+  `wall_clock_jump_seconds` on the first register or heartbeat of the new connection. A control plane from before
+  this sees the extra fields and one extra frame, which it drops. Tests: `tests/topos/test_asleep_goodbye.py`,
+  `tests/topos/test_presence_backlog.py`.
+- **Idle sleep, off by default.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, a node with no work in hand for
+  that long sends `engine_sleep_request` (`idle_seconds`, `jobs_running`, `inflight`, `next_routine_due_at`) and
+  acts on the `engine_sleep_decision` with the same id. Work in hand is a request waiting for a handler slot, one
+  of the owner's own interactive requests, a share's answer job, a pipeline job queued or running, the
+  share-index catch-up pass, or a share index still owed. The control plane's timer reads (its routine scheduler,
+  the open app's health probe) are not, or no node would ever be idle. `stay`, or no answer within 15 s, starts
+  the idle clock again. On `sleep` the node looks once more, drains as a stop does, says goodbye (`idle`, with
+  `expect_back_by` when a routine is scheduled) and closes; then `TOPOS_IDLE_SLEEP_ACTION` decides: `exit` (the
+  node's own clean stop, process code 0) or `disconnect` (the process stays up, off the control plane, until a
+  local request or local work). The tests drive the client against a scripted socket and a websocket on a
+  loopback port, and the exit code is measured on a stand-in server. The client was also run against the control
+  plane's own asleep-state branch over a loopback socket (the goodbye, the handshake to an idle sleep, a wake). No
+  full node was started.
+  Tests: `tests/topos/test_idle_sleep_handshake.py`, `tests/topos/test_asleep_real_socket.py`,
+  `tests/topos/test_node_stop_request_exit.py`.
+- **Sleep notices from the shell.** `[P]` `POST /v1/shell/system-sleep` and `/v1/shell/system-wake`, taken from
+  this machine only and never from a browser page. On the first the node says goodbye (`system_sleep`) and holds
+  its socket closed until the machine has slept and woken (the wake notice, the clocks, or 120 s with no sleep);
+  on the second it connects at once. No shell calls them yet.
+
 ## [1.5.61] — 2026-11-30
 
 ### Added
