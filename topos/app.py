@@ -765,6 +765,18 @@ async def startup_event() -> None:
     start_runtime_update_monitor()
     start_update_hotkey_listener()
     try:
+        # How the last run ended, as one word in the start report, and this run marked as running
+        # (topos/stop_state.py). Beside the database this process actually has open, and never read by anything
+        # that decides: a node behaves the same after a clean stop and after a kill.
+        from . import stop_state
+        from .core.state import get_db_connection as _get_conn_for_stop_record
+
+        _stop_conn = state.db_conn if state.db_conn is not None else _get_conn_for_stop_record()
+        state.stop_record_database = stop_state.database_of(_stop_conn) if _stop_conn is not None else None
+        stop_state.at_start(state.stop_record_database)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Stop record at startup skipped (non-fatal): %s", type(e).__name__)
+    try:
         # One log line saying what this start cost (topos/start_report.py): written when the start has settled, or
         # two minutes from here. Seconds, megabytes and counts only. Off with TOPOS_START_REPORT=off.
         from . import start_report
@@ -913,3 +925,14 @@ async def shutdown_event() -> None:
     # Again, last: a worker drained above could have started a rebuild after the
     # first pass, and one awaited from an executor thread would hold exit open.
     await _reap_rebuild_children()
+    # A clean stop's own last step (topos/stop_state.py): the writers above have stopped, so the write-ahead log is
+    # folded back and truncated (at most two seconds; TOPOS_STOP_CHECKPOINT=off skips it), and the record beside the
+    # database says this run ended cleanly. Off the loop. A process that never gets here leaves "running" behind.
+    try:
+        from . import stop_state
+
+        _stopped_database, state.stop_record_database = state.stop_record_database, None
+        if _stopped_database is not None:
+            await asyncio.to_thread(stop_state.at_clean_stop, run.reason, _stopped_database)
+    except Exception as exc:  # noqa: BLE001 -- a stop goes on whatever happens here
+        logger.debug("clean stop record skipped: %s", type(exc).__name__)

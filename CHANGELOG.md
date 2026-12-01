@@ -98,6 +98,16 @@ The machine-readable twin of each release is
   and so is a start that the start gate has not yet settled. At 0 the rule is the one from before: an owed index
   keeps the node awake for ever and a running build is not read. Nothing new is sent to the control plane.
   Tests: `tests/topos/test_idle_sleep_owed_indexes.py`.
+- **A clean stop truncates the write-ahead log and says it was clean.** `[P]` After its writers have stopped, a
+  clean stop folds the database's write-ahead log back and truncates it, spending at most two seconds (SQLite's
+  wait for a busy database is capped at that, and a copy still running when it passes is interrupted, which
+  leaves a valid shorter log). Nothing checkpointed at stop before: a node with a 3.2 GiB database carried a
+  131 MiB log into its next start. `TOPOS_STOP_CHECKPOINT=off` skips it. A record beside the database,
+  `stop-state.json` (`clean`, `at`, `reason`, `version`), is written `clean: false` at each start and
+  `clean: true` at a clean stop, and the start report says `last_stop=clean|unclean|unknown`. Nothing else
+  reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
+  source to hold that. Both act only on the database file the process has open, never on a default path.
+  Tests: `tests/topos/test_stop_state.py`.
 
 ### Fixed
 - **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured

@@ -241,6 +241,9 @@ background_tasks: set[asyncio.Task] = set()
 #: cannot say "and it is gone", and the next app's startup migrates the same
 #: database, so only the join makes the handoff safe.
 upgrade_runner_thread: threading.Thread | None = None
+#: The database file this run's stop record sits beside (topos/stop_state.py), set at startup and taken at
+#: shutdown. None under an in-memory connection: there is then no file to record beside or to checkpoint.
+stop_record_database: Path | None = None
 upgrade_runner_stop: threading.Event | None = None
 
 #: What startup resolved as this node's database, and how. Set once, so the
