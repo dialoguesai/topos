@@ -353,10 +353,15 @@ async def startup_event() -> None:
     # one thread per core (twenty-six here); each can need the GIL to refcount a
     # Python-owned tensor, and on 2026-08-15 that deadlocked the event loop twelve
     # times (TensorImpl::incref_pyobject -> gil_scoped_acquire -> take_gil).
+    # A node that sleeps when idle leaves this to the first model it loads (torch_runtime.at_start,
+    # TOPOS_TORCH_AT_START): the model cache bounds the pools before every load, so the order above still holds.
     try:
-        from .engine.torch_runtime import configure as _configure_torch
+        from .engine.torch_runtime import at_start as _torch_at_start, configure as _configure_torch
 
-        _configure_torch()
+        if _torch_at_start():
+            _configure_torch()
+        else:
+            logger.info("torch is not imported at startup; the first model load bounds its threads")
     except Exception:  # noqa: BLE001 — never block startup on a tuning call
         logger.debug("torch runtime configuration skipped", exc_info=True)
     # Scope-shadow warm, deliberately HERE: before any request and before the accelerator

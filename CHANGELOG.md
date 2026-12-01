@@ -48,6 +48,16 @@ The machine-readable twin of each release is
   now, on Linux); CPU seconds; share indexes proven, missing and not yet proven; index builds run. Numbers and a
   few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
   measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
+- **A node that sleeps when idle loads no model at start.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, app
+  startup no longer loads the privacy filter ahead of any request and no longer imports torch. The first row
+  that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
+  (`ModelCache.acquire` calls `torch_runtime.configure`), so the August deadlock's mitigation holds whichever way
+  torch arrives. `TOPOS_TORCH_AT_START` says so explicitly either way. Measured on an empty node: 220 MB at the
+  first register and 228 MB at its peak, against 341 to 354 MB at the register and a peak of about 1,150 MB
+  before. A node with idle sleep off starts exactly as it did; `SANITIZATION_PREWARM_ON_STARTUP` keeps its default.
+  The start report gains `torch_loaded` and `models_loaded`. Tests:
+  `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
+  constructor in the package to the model cache's loaders.
 
 ## [1.5.61] — 2026-11-30
 

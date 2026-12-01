@@ -154,12 +154,31 @@ def prewarm_status() -> Dict[str, Any]:
     return snapshot
 
 
-def prewarm_sanitization_models() -> None:
-    """Load the privacy-filter pipeline so first ingest does not cold-start during UI use."""
+def at_startup() -> bool:
+    """Whether app startup loads the privacy filter before anything has asked for it.
+
+    ``SANITIZATION_PREWARM_ON_STARTUP`` (on by default), and never on a node that sleeps when idle
+    (``TOPOS_IDLE_SLEEP_SECONDS`` above 0). Such a node is started to answer a request and stopped again; a model
+    loaded at every start for rows that may never come is memory nobody asked for (measured 1 Dec 2026 on an empty
+    node: 348 MB without the load, a peak of about 1,150 MB and 770 to 1,070 MB held with it). The first row that
+    needs the filter loads it, as it does on any node with the setting off.
+    """
     from topos.config.settings import settings
 
     if not getattr(settings, "sanitization_prewarm_on_startup", True):
-        logger.debug("sanitization prewarm skipped (SANITIZATION_PREWARM_ON_STARTUP=off)")
+        return False
+    try:
+        from topos import idle_sleep
+
+        return idle_sleep.seconds() <= 0
+    except Exception:  # noqa: BLE001 -- unreadable: the setting alone, as before
+        return True
+
+
+def prewarm_sanitization_models() -> None:
+    """Load the privacy-filter pipeline so first ingest does not cold-start during UI use."""
+    if not at_startup():
+        logger.debug("sanitization prewarm skipped (SANITIZATION_PREWARM_ON_STARTUP off, or idle sleep on)")
         _update(phase="ready", finished_at=time.time(), models_done=0, models_total=0)
         return
 

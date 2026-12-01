@@ -9,7 +9,8 @@ this module the only number the node wrote about its own start was how long afte
 
 **What is in it.** Seconds since ``process_start.MONOTONIC`` for the marks other modules set (``mark``), the
 process's peak resident memory at the register mark and at the report, its resident memory now where the platform
-says it cheaply (Linux), its CPU seconds, how many share indexes are proven, missing or not yet proven
+says it cheaply (Linux), its CPU seconds, whether torch has been imported and how many models the model cache
+holds, how many share indexes are proven, missing or not yet proven
 (``sharing_readiness.index_counts``: memory and a stat per file, never a read), how many index builds ran, and what
 other modules put in with ``note`` and ``count``. A value that was never set is ``-``.
 
@@ -24,6 +25,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -72,6 +74,17 @@ def _rss_mb() -> Optional[float]:
             pages = int(handle.read().split()[1])
         return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
     except Exception:  # noqa: BLE001 -- no /proc: not Linux
+        return None
+
+
+def _models_loaded() -> Optional[int]:
+    """How many models the model cache holds now. Read without making the cache: a report must load nothing."""
+    try:
+        from .engine import model_cache
+
+        cache = model_cache._cache_singleton
+        return 0 if cache is None else len(cache._entries)
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -153,6 +166,8 @@ def fields(reason: str) -> dict:
     out["rss_peak_mb"] = _peak_rss_mb()
     out["rss_mb"] = _rss_mb()
     out["cpu_s"] = time.process_time()
+    out["torch_loaded"] = "torch" in sys.modules
+    out["models_loaded"] = _models_loaded()
     out.update(_index_fields())
     out["builds"] = counts.pop("builds", 0)
     for name in sorted(notes):
