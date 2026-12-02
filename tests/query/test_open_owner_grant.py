@@ -361,9 +361,9 @@ def test_the_list_shows_an_apps_reads(cli):
     assert '"reads": [\n      "messages"\n    ]' in cli.run("list", "--json").output
 
 
-# --- no app is named in the node ---------------------------------------------------------------------------------------
-def test_no_node_code_names_an_app():
-    """The node has no special case for any app. The two packs keep their ids: facts on disk carry them."""
+# --- app grants stay generic; the owner's mobile UI has a closed bridge ------------------------------------------------
+def test_app_names_are_confined_to_the_closed_owner_mobile_bridge():
+    """An app grant never gets a named-app exception. Only the owner's mobile UI names its local service."""
     named = re.compile(r"\bMoments\b|[\"'`]moments[\"'`]|agent-moments|reflection_(?:invitations|conversation|sweep)")
     root = Path(topos.__file__).parent
     # The frozen consent catalog carries bundled category titles verbatim. It is
@@ -379,4 +379,28 @@ def test_no_node_code_names_an_app():
             return ast.unparse(tree.body[0])
         return text
     hits = [str(path.relative_to(root)) for path in root.rglob("*.py") if named.search(code_text(path))]
-    assert hits == []
+    # Moments is now also a view in the first-party mobile app. These two
+    # modules implement that owner's CP-relay transport and its original reader;
+    # they do not participate in app enrollment, grants, or the agent socket.
+    # Keep this exact set, not a directory exemption, so new special cases fail.
+    assert set(hits) == {"core/handlers/moments.py", "query/moments_originals.py"}
+    from topos.core.handlers import OWNER_ONLY_MESSAGE_TYPES, owner_door_open_types
+    assert "moments_request" in OWNER_ONLY_MESSAGE_TYPES
+    assert "moments_request" not in owner_door_open_types()
+
+
+@pytest.mark.parametrize("principal", [
+    APP, JOURNALS_ONLY, CODING_AGENT, OWNER,
+    Principal(CP_RELAY, "cp_relay"),
+    Principal(THIRD_PARTY, "local_http", client_id="reader"),
+])
+def test_an_app_grant_cannot_reach_the_mobile_bridge_or_its_original_reader(principal, monkeypatch):
+    from topos.core.handlers import moments
+
+    def forbidden():
+        pytest.fail("a non-mobile principal reached the local service descriptor")
+
+    monkeypatch.setattr(moments, "bridge_descriptor", forbidden)
+    result = dispatch(principal, {"operation": "poll"}, msg_type="moments_request")
+    assert result["status"] == "error"
+    assert result.get("code", result.get("http_status")) == 403

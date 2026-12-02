@@ -271,8 +271,8 @@ async def test_app_startup_bounds_torch_and_prewarms_only_on_a_node_that_does_no
     # Whatever a start writes into the prewarm status goes to a copy and ends with this test.
     monkeypatch.setattr(prewarm, "_state", copy.deepcopy(prewarm._state))
     monkeypatch.setattr(privacy_filter, "prewarm_privacy_filter", lambda: prewarmed.append("privacy filter"))
-    # The default, said outright: in a test session the settings object is made before the session turns the
-    # prewarm's variable off, so what it holds here is an accident of import order.
+    # The product's default, said outright: a test session runs with the prewarm off (tests/conftest.py sets the
+    # variable before the settings object is made), and this test is about a start that has it on.
     monkeypatch.setattr(settings, "sanitization_prewarm_on_startup", True)
     monkeypatch.delenv(torch_runtime.ENV_AT_START, raising=False)
     monkeypatch.setattr(idle_sleep, "seconds", lambda: idle_seconds)
