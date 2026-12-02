@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 from . import pack_facts
+from ..sources.registry import REGISTRY
 
 # Canonical text records. Identifiers come from actual fact provenance or search rows.
 _TABLES = {
@@ -16,6 +17,38 @@ _TABLES = {
     'ai_chat_messages': ('message_id', 'timestamp'),
     'transcript_segments': ('segment_id', 'start_time'),
 }
+
+
+def _source_name(conn, source_id, dataset_id):
+    """Prefer persisted install metadata so custom names survive node restarts."""
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(source_runtime_installs)')}
+    if {'source_id', 'source_definition_json', 'scope_key', 'is_active', 'status', 'updated_at'} <= columns:
+        rows = conn.execute(
+            """SELECT source_definition_json, scope_key FROM source_runtime_installs
+               WHERE source_id=? AND is_active=1 AND status IN ('installed', 'active', 'ready')
+               ORDER BY updated_at DESC""", (source_id,),
+        ).fetchall()
+        candidates = []
+        for raw_definition, raw_scope in rows:
+            try:
+                definition, scope = json.loads(raw_definition), json.loads(raw_scope)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(definition, dict) or not isinstance(scope, dict):
+                continue
+            source_dataset = scope.get('dataset_id') or '*'
+            if dataset_id and source_dataset not in ('*', dataset_id):
+                continue
+            name = definition.get('display_name')
+            if isinstance(name, str) and name.strip():
+                candidates.append((source_dataset == dataset_id, name.strip()))
+        if candidates:
+            # Prefer a definition for this record's dataset over a wildcard install.
+            return max(candidates, key=lambda candidate: candidate[0])[1]
+    definition = REGISTRY.get(source_id)
+    if definition and definition.display_name.strip():
+        return definition.display_name.strip()
+    return source_id.replace('_', ' ').replace('-', ' ').strip().title() or 'Original record'
 
 
 def read_originals(conn, references):
@@ -37,7 +70,7 @@ def read_originals(conn, references):
                 continue
             if isinstance(attached, list):
                 refs.extend(attached)
-    seen, out = set(), []
+    seen, out, source_names = set(), [], {}
     for ref in refs:
         if not isinstance(ref, dict):
             continue
@@ -65,7 +98,11 @@ def read_originals(conn, references):
                     bool(record.get('is_from_self')) or record.get('sender_id') == 'self' if table == 'conversation_messages' else
                     str(record.get('sender_type') or record.get('role') or '').lower() in {'user', 'human'} if table == 'ai_chat_messages' else
                     record.get('actor_role') == 'authored')
-        out.append({'source': record.get('source_id') or table.replace('_', ' '),
+        source_id = record.get('source_id') or ''
+        source_key = (source_id, record.get('dataset_id') or '')
+        if source_key not in source_names:
+            source_names[source_key] = _source_name(conn, source_id, source_key[1])
+        out.append({'source': source_names[source_key], 'source_id': source_id,
                     'date': str(at or ''), 'authored': authored,
                     'content': content, 'complete': True})
     return out

@@ -41,3 +41,38 @@ def test_exact_search_record_and_deleted_or_unsupported_originals():
     for ref in [{'table': 'conversation_messages', 'record_id': 'missing'}, {'table': 'journal_entries; DROP TABLE journal_entries', 'record_id': 'm'}, {'table': [], 'record_id': 'm'}]:
         assert read_originals(conn, {'records': [ref]}) == []
     assert conn.execute('SELECT count(*) FROM journal_entries').fetchone()[0] == 0
+
+
+def test_original_uses_current_installed_display_name_and_keeps_source_id():
+    conn = database()
+    conn.execute('ALTER TABLE conversation_messages ADD COLUMN dataset_id TEXT')
+    conn.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,?,?,?)', ('m', '2026-12-02', 'Full text', 'self', 1, 'custom_journal', 'mine'))
+    conn.execute('CREATE TABLE source_runtime_installs(source_id TEXT, source_definition_json TEXT, scope_key TEXT, is_active INTEGER, status TEXT, updated_at TEXT)')
+    def install(name, dataset, updated, active=1, status='active'):
+        conn.execute('INSERT INTO source_runtime_installs VALUES (?,?,?,?,?,?)', ('custom_journal', json.dumps({'display_name': name}), json.dumps({'dataset_id': dataset}), active, status, updated))
+    install('My journal', 'mine', '2026-01-01')
+    install('Other journal', 'other', '2026-12-02')
+    install('Wildcard journal', '*', '2026-12-02')
+    install('Retired journal', 'mine', '2026-12-02', active=0)
+    install('Failed journal', 'mine', '2026-12-02', status='failed')
+    refs = {'records': [{'table': 'conversation_messages', 'record_id': 'm'}]}
+    result = read_originals(conn, refs)[0]
+    assert result['source'] == 'My journal'
+    assert result['source_id'] == 'custom_journal'
+    assert result['content'] == 'Full text'
+    install('Renamed journal', 'mine', '2026-12-03')
+    assert read_originals(conn, refs)[0]['source'] == 'Renamed journal'
+
+
+def test_original_name_fallbacks_for_missing_or_invalid_metadata():
+    conn = database()
+    conn.execute('INSERT INTO conversation_messages VALUES (?,?,?,?,?,?)', ('m', '', 'Text', 'self', 1, 'imessage'))
+    refs = {'records': [{'table': 'conversation_messages', 'record_id': 'm'}]}
+    assert read_originals(conn, refs)[0]['source'] == 'iMessage'
+    conn.execute("UPDATE conversation_messages SET source_id='my_custom_source'")
+    conn.execute('CREATE TABLE source_runtime_installs(source_id TEXT, source_definition_json TEXT, scope_key TEXT, is_active INTEGER, status TEXT, updated_at TEXT)')
+    for raw in ('invalid json', '[]', '{"display_name":42}', '{"display_name":"  "}'):
+        conn.execute('INSERT INTO source_runtime_installs VALUES (?,?,?,?,?,?)', ('my_custom_source', raw, '{}', 1, 'active', '2026-01-01'))
+    assert read_originals(conn, refs)[0]['source'] == 'My Custom Source'
+    conn.execute("UPDATE conversation_messages SET source_id=NULL")
+    assert read_originals(conn, refs)[0]['source'] == 'Original record'
