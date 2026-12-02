@@ -15,6 +15,9 @@ no longer imports torch at startup (``torch_runtime.at_start``), so the bound ha
 from __future__ import annotations
 
 import ast
+import asyncio
+import copy
+import sys
 from pathlib import Path
 
 import pytest
@@ -204,6 +207,9 @@ def test_the_privacy_filter_is_not_loaded_at_startup_on_a_node_that_sleeps_when_
     from topos.sanitization import prewarm
 
     loaded: list[str] = []
+    # The skip writes "ready, 0 models of 0" into the module's state, as it does on a real node. Here that goes to
+    # a copy: the module's resting state (one model expected) is what other tests in the process read.
+    monkeypatch.setattr(prewarm, "_state", copy.deepcopy(prewarm._state))
     monkeypatch.setattr(prewarm, "prewarm_privacy_filter", lambda: loaded.append("privacy filter"), raising=False)
     monkeypatch.setattr(settings, "sanitization_prewarm_on_startup", True)
     monkeypatch.setattr(idle_sleep, "seconds", lambda: 0)
@@ -211,17 +217,31 @@ def test_the_privacy_filter_is_not_loaded_at_startup_on_a_node_that_sleeps_when_
     monkeypatch.setattr(idle_sleep, "seconds", lambda: 900)
     assert prewarm.at_startup() is False
     prewarm.prewarm_sanitization_models()
-    assert loaded == [] and prewarm.prewarm_status()["phase"] == "ready"
+    status = prewarm.prewarm_status()
+    assert loaded == [] and (status["phase"], status["models_done"], status["models_total"]) == ("ready", 0, 0)
     monkeypatch.setattr(idle_sleep, "seconds", lambda: 0)
     monkeypatch.setattr(settings, "sanitization_prewarm_on_startup", False)
     assert prewarm.at_startup() is False
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("idle_seconds, expected", [(0, 1), (900, 0)])
-async def test_app_startup_bounds_torch_only_when_at_start_says_so(monkeypatch, tmp_path, idle_seconds, expected):
+@pytest.mark.parametrize("idle_seconds, startups_own_calls, prewarms", [(0, 1, True), (900, 0, False)])
+async def test_app_startup_bounds_torch_and_prewarms_only_on_a_node_that_does_not_sleep_when_idle(
+        monkeypatch, tmp_path, idle_seconds, startups_own_calls, prewarms):
+    """One start, with the prewarm setting on (its default), on a node that does not sleep when idle and on one
+    that does. What is counted is what startup itself does:
+
+    - its own call to ``configure``, told by who made the call. ``configure`` has two other callers, and both run
+      during a start without being startup's doing: ``device_for``, which a loader asks for its device (the prewarm's
+      loader among them), and the model cache before a load. An earlier form of this test counted every call and
+      failed wherever the prewarm's thread got as far as ``device_for`` before the count was read;
+    - whether it starts the prewarm. On a node that sleeps when idle it starts no task at all, so the module's
+      status is exactly what it was. Left to the task, the skip rewrote that status for the rest of the process,
+      and another file's test of the module's resting state failed after this one.
+    """
     from topos import app as app_module
     from topos.config.settings import settings
+    from topos.sanitization import prewarm, privacy_filter
     from topos.testing.lifespan import LifespanManager
 
     class Client:
@@ -240,16 +260,34 @@ async def test_app_startup_bounds_torch_only_when_at_start_says_so(monkeypatch, 
         def set_device_info_snapshot(self, payload) -> None:
             pass
 
-    calls: list[str] = []
+    callers: list[tuple[str, str]] = []
+
+    def configure() -> None:
+        frame = sys._getframe(1)
+        callers.append((Path(frame.f_code.co_filename).name, frame.f_code.co_name))
+
+    prewarmed: list[str] = []
+    at_rest = copy.deepcopy(prewarm._state)
+    # Whatever a start writes into the prewarm status goes to a copy and ends with this test.
+    monkeypatch.setattr(prewarm, "_state", copy.deepcopy(prewarm._state))
+    monkeypatch.setattr(privacy_filter, "prewarm_privacy_filter", lambda: prewarmed.append("privacy filter"))
+    # The default, said outright: in a test session the settings object is made before the session turns the
+    # prewarm's variable off, so what it holds here is an accident of import order.
+    monkeypatch.setattr(settings, "sanitization_prewarm_on_startup", True)
     monkeypatch.delenv(torch_runtime.ENV_AT_START, raising=False)
     monkeypatch.setattr(idle_sleep, "seconds", lambda: idle_seconds)
-    monkeypatch.setattr(torch_runtime, "configure", lambda: calls.append("configure"))
-    # Only startup's own call is counted here: a model a start-up task loads through the cache bounds torch as
-    # well (the test at the top of this file), and how many such loads a start makes is not this test's subject.
-    monkeypatch.setattr(model_cache, "_bound_torch_threads", lambda: None)
+    monkeypatch.setattr(torch_runtime, "configure", configure)
     monkeypatch.setattr(settings, "control_plane_url", "ws://example.test/ws/engine", raising=False)
     monkeypatch.setattr(settings, "topos_database_path", str(tmp_path / "engine.db"))
     monkeypatch.setattr(app_module, "ControlPlaneClient", Client, raising=True)
     async with LifespanManager(app_module.app):
-        pass
-    assert len(calls) == expected
+        for _ in range(300):                      # the prewarm runs on a worker thread: give it its moment
+            if prewarmed or not prewarms and _ >= 30:
+                break
+            await asyncio.sleep(0.01)
+    assert set(callers) <= {("app.py", "startup_event"), ("torch_runtime.py", "device_for"),
+                            ("model_cache.py", "_bound_torch_threads")}, callers
+    assert callers.count(("app.py", "startup_event")) == startups_own_calls, callers
+    assert bool(prewarmed) is prewarms
+    if not prewarms:
+        assert prewarm._state == at_rest          # no task was started: the status was never written

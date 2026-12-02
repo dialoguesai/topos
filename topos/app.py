@@ -581,7 +581,19 @@ async def startup_event() -> None:
         _spawn_background(local_serving.watchdog(settings.engine_ollama_base_url), name="local-model-watchdog")
     except Exception as e:  # noqa: BLE001
         logger.warning("Local model watchdog at startup failed (non-fatal): %s", type(e).__name__)
-    if getattr(settings, "sanitization_prewarm_on_startup", True):
+    # The privacy filter's load ahead of any request: the setting, and never on a node that sleeps when idle
+    # (sanitization.prewarm.at_startup). Decided HERE, not inside the task: a node that does not prewarm starts no
+    # task at all, so its prewarm status stays at rest, exactly as it always has with the setting off. Left to the
+    # task, the skip rewrote that status to "ready, 0 models of 0" on every start.
+    _prewarm_at_start = bool(getattr(settings, "sanitization_prewarm_on_startup", True))
+    if _prewarm_at_start:
+        try:
+            from .sanitization.prewarm import at_startup as _sanitization_prewarm_at_startup
+
+            _prewarm_at_start = _sanitization_prewarm_at_startup()
+        except Exception:  # noqa: BLE001 -- unreadable: the setting alone, as before
+            logger.debug("sanitization prewarm decision unreadable; using the setting", exc_info=True)
+    if _prewarm_at_start:
         async def _prewarm_sanitization() -> None:
             try:
                 from .sanitization.prewarm import prewarm_sanitization_models

@@ -162,6 +162,10 @@ def at_startup() -> bool:
     loaded at every start for rows that may never come is memory nobody asked for (measured 1 Dec 2026 on an empty
     node: 348 MB without the load, a peak of about 1,150 MB and 770 to 1,070 MB held with it). The first row that
     needs the filter loads it, as it does on any node with the setting off.
+
+    App startup asks this before it starts the prewarm task, so a node that does not prewarm starts none and the
+    status below stays at rest (``idle``, one model expected), as it always has with the setting off.
+    ``prewarm_sanitization_models`` asks it again for a caller that goes straight to it.
     """
     from topos.config.settings import settings
 

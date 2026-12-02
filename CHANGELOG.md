@@ -49,8 +49,9 @@ The machine-readable twin of each release is
   few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
   measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
 - **A node that sleeps when idle loads no model at start.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, app
-  startup no longer loads the privacy filter ahead of any request and no longer imports torch. The first row
-  that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
+  startup no longer loads the privacy filter ahead of any request and no longer imports torch. It starts no
+  prewarm task at all, so the prewarm status the shell reads stays at rest, as it does with the setting off. The
+  first row that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
   (`ModelCache.acquire` calls `torch_runtime.configure`), so the August deadlock's mitigation holds whichever way
   torch arrives. `TOPOS_TORCH_AT_START` says so explicitly either way. Measured on an empty node: 220 MB at the
   first register and 228 MB at its peak, against 341 to 354 MB at the register and a peak of about 1,150 MB
