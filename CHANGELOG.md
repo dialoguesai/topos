@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.62] — 2026-12-02
+
 ### Added
 - **A node that leaves on purpose says so.** `[P]` A graceful stop, a crash and a dropped network all reached the
   control plane as the same closed socket. The control-plane client now sends `engine_goodbye` (`reason`:
