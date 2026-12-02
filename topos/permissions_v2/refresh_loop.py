@@ -1137,8 +1137,17 @@ class RefreshLoop:
         with self._lock:
             for grant_id, state in back.items():
                 from .search_index import _file_state, index_path
-                # Only while the file is still the one the check proved: one dropped since is a drop to restore.
-                if (self._pending.get(grant_id) is due[grant_id]
+                entry = due[grant_id]
+                # Settled only while all three still hold, read again under this lock, because the check ran
+                # outside it:
+                # - it is the same entry;
+                # - its causes still all say "the index was gone". The sweep's observation and the interest, fact
+                #   and goal-field requests add their cause to this SAME entry (`setdefault`, then `add`). One
+                #   added while the check ran is a build an index that serves now owes, and no check of the file
+                #   can settle that: popped with the rest it would be lost, and with durable debt on the loss would
+                #   be written to disk on the next line. Such an entry stays due and is built, which pays both;
+                # - the file is still the one the check proved: one dropped since is a drop to restore.
+                if (self._pending.get(grant_id) is entry and entry["causes"] and entry["causes"] <= GONE_CAUSES
                         and _file_state(index_path(self.root, grant_id)) == state):
                     self._pending.pop(grant_id, None)
                     del due[grant_id]

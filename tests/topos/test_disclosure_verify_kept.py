@@ -122,6 +122,28 @@ def test_a_full_walk_that_did_not_finish_keeps_nothing(monkeypatch, database):
     assert one_start(monkeypatch, database, wall=1_000_060.0) == ["verify"]
 
 
+def test_what_is_kept_is_when_the_walk_began_not_when_it_finished(monkeypatch, database):
+    """The in-process rule counts from the walk's start (``last_verify = started``). The kept time is the same
+    instant on the wall clock, so a row edited while a long walk ran waits no longer after a restart than without."""
+    monkeypatch.setenv(disclosure_sweep.KEEP_ENV, "on")
+    wall = [1_000_000.0]
+    walks: list[str] = []
+
+    async def run_sweep(connect, *, mode, stop=None, client=None):
+        walks.append(mode)
+        wall[0] += 2 * HOUR                                              # a first walk over a backlog: two hours
+        return {"finished": True, "unavailable": False}
+
+    monkeypatch.setattr(disclosure_sweep, "run_sweep", run_sweep)
+    monkeypatch.setattr(runtime_shutdown, "is_shutdown_requested", lambda: len(walks) >= 1)
+    asyncio.run(disclosure_sweep._catch_up(lambda: sqlite3.connect(database), delay=0, recheck=0.0, poll=0.001,
+                                           wall=lambda: wall[0]))
+    assert kept(database)["at"] == 1_000_000                             # the start, not 1,007,200
+    # A restart right after: four hours of the six are left, counted from the start, as in the process that ran it.
+    assert one_start(monkeypatch, database, wall=1_000_000.0 + 6 * HOUR - 1) == ["pending"]
+    assert one_start(monkeypatch, database, wall=1_000_000.0 + 6 * HOUR) == ["verify"]
+
+
 def test_what_is_kept_is_a_time_and_a_version(monkeypatch, database):
     monkeypatch.setenv(disclosure_sweep.KEEP_ENV, "on")
     one_start(monkeypatch, database, wall=1_000_000.4)

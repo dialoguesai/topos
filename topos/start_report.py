@@ -89,8 +89,11 @@ def _models_loaded() -> Optional[int]:
 
 
 def mark(name: str, *, clock: Callable[[], float] = time.monotonic) -> None:
-    """``name`` happened now, unless it already did. Cheap and never raises: it is called from hot paths."""
-    if name not in MARKS or not enabled():
+    """``name`` happened now, unless it already did. Cheap and never raises: it is called from hot paths.
+
+    A mark that is already set returns on one plain read, before the setting is read or the lock taken: the client
+    calls this for every request it finishes, for the life of the process."""
+    if name in _marks or name not in MARKS or not enabled():
         return
     try:
         with _lock:

@@ -84,8 +84,8 @@ The machine-readable twin of each release is
 - **The PII sweep's full walk is every six hours, not every start; off by default.** `[P]` The disclosure sweep
   reads and hashes every row once after startup and every six hours, but "when did the last full walk finish"
   was a local variable, so every start made one. With `TOPOS_DISCLOSURE_VERIFY_KEPT=on`, `engine_config` keeps
-  that time and the layer version it ran under (`disclosure_sweep.verified`); a start within six hours of a
-  finished full walk under the same version begins with a pending walk, and the next full walk comes when it
+  when the last finished full walk began and the layer version it ran under (`disclosure_sweep.verified`); a
+  start within six hours of that, under the same version, begins with a pending walk, and the next full walk comes when it
   would have come had the process never stopped. Another layer version, a time in the future, an unreadable
   value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
   Tests: `tests/topos/test_disclosure_verify_kept.py`.
@@ -125,11 +125,13 @@ The machine-readable twin of each release is
   file was gone, could run before the observation that would have settled it and rebuild a share the queue had
   just published; `run_pending` now settles such an entry, with no build, when the index is there again and
   passes the request path's own basis check (`check_own(members=False)`). Only a restore queued for a drop is
-  settled this way, never a build owed by an index that kept serving, and a pass that builds nothing writes no
-  receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
+  settled this way, never a build owed by an index that kept serving: the entry's causes are read again under
+  the loop's lock when it is settled, so a cause that arrived while the check ran keeps the entry owed and
+  built. A pass that builds nothing writes no receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
 - **A build file a dead run left is shredded when the runtime makes its index service**, not at the first sweep
   ten seconds later. Such a file holds its members' term bags in plain text. A build of the running process is
-  never touched. Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
+  never touched, and the shred never runs under the write gate (a caller that holds the gate gets it on a
+  thread of its own). Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
 
 ## [1.5.61] — 2026-11-30
 

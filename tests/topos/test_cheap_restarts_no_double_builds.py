@@ -20,11 +20,14 @@ import sqlite3
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from tests.permissions_v2.test_n3_many_shares import (SHARES, identities, many, protection_change,  # noqa: F401
                                                       restore_loop, search, slow_builds, spy_builds)
 from topos.permissions_v2 import refresh_loop
 from topos.permissions_v2.refresh_loop import DROP_CAUSES, GONE_CAUSES, REFRESH_CAUSES
 from topos.permissions_v2.search_index import _file_state, index_path, purge
+from topos.storage.db.write_gate import db_write_lock
 
 
 def another_protection_change(node, record_id: str) -> None:
@@ -149,6 +152,71 @@ def test_an_entry_is_kept_when_its_index_is_dropped_between_the_check_and_the_se
     assert SHARES[0] in built                                              # not settled: restored in the same pass
 
 
+# -- a cause that arrives while the check runs ---------------------------------------------------------------------
+
+def _settle_with_a_cause_arriving(many, monkeypatch, cause: str, *, durable: bool = False):
+    """A restore queued for a drop, its index back and proven, and one more cause added to the SAME pending entry
+    while the check runs outside the loop's lock: what the sweep's observation and the interest, fact and
+    goal-field requests do (``setdefault`` on the entry, then ``add``)."""
+    import json
+    from topos.permissions_v2.refresh_loop import STATE_FILE, RefreshLoop, RefreshSettings, protection_sync
+
+    node, rebuilds = many
+    settings = RefreshSettings(restore=True, debounce=0, min_interval=0, max_defer=0, backoff=10, max_backoff=40,
+                               max_attempts=3, full_hours=None, durable_debt=durable)
+    loop = RefreshLoop(ledger=node.ledger, root=node.index.root, index=lambda: node.index, worker=None,
+                       settings=settings, clock=lambda: node.now[0], sync_protection=protection_sync(node.protocol))
+    drop_every_index(node, loop)
+    rebuilds.request([SHARES[0]])
+    assert rebuilds.wait_idle(30)
+    with loop._lock:
+        loop._pending = {SHARES[0]: loop._pending[SHARES[0]]}
+    real = loop._back_and_proven
+
+    def proven_while_a_cause_arrives(grant_id):
+        state = real(grant_id)
+        assert state is not None                                           # back, and proven
+        with loop._lock:                                                   # another thread, in the real loop
+            entry = loop._pending.setdefault(grant_id, {"causes": set(), "attempts": 0, "not_before": 0.0,
+                                                        "first_drop_at": node.now[0]})
+            entry["causes"].add(cause)
+        return state
+
+    monkeypatch.setattr(loop, "_back_and_proven", proven_while_a_cause_arrives)
+    seen_at_build: list = []
+    built = spy_builds(monkeypatch)
+    real_rebuild = node.index.rebuild
+
+    def rebuild(grant_id, *, now=None):
+        if durable:
+            seen_at_build.append(json.loads((node.index.root / STATE_FILE).read_text("utf-8")).get("owed"))
+        return real_rebuild(grant_id, now=now)
+
+    monkeypatch.setattr(node.index, "rebuild", rebuild)
+    receipt = loop.run_pending()
+    return node, loop, receipt, built, seen_at_build
+
+
+@pytest.mark.parametrize("cause", ["interest_changed", "facts_changed"])
+def test_a_cause_added_while_the_check_runs_is_not_settled_away_with_the_drop(many, monkeypatch, cause):  # noqa: F811
+    _node, loop, receipt, built, _seen = _settle_with_a_cause_arriving(many, monkeypatch, cause)
+    assert receipt is not None                                             # not settled: still owed, so it is built
+    assert built == [SHARES[0]]
+    assert cause in receipt.cause_classes and [grant.grant_id for grant in receipt.grants] == [SHARES[0]]
+    assert not loop._pending                                               # paid by that build, not dropped unpaid
+
+
+def test_with_durable_debt_the_state_file_still_names_that_share_until_it_is_built(many, monkeypatch):  # noqa: F811
+    import json
+    from topos.permissions_v2.refresh_loop import STATE_FILE
+
+    node, loop, receipt, built, seen_at_build = _settle_with_a_cause_arriving(many, monkeypatch, "interest_changed",
+                                                                              durable=True)
+    assert built == [SHARES[0]] and receipt is not None
+    assert len(seen_at_build) == 1 and "interest_changed" in seen_at_build[0][SHARES[0]]   # on disk when it built
+    assert json.loads((node.index.root / STATE_FILE).read_text("utf-8"))["owed"] is None   # and paid after
+
+
 # -- never fail open: a skip is a build not made, nothing more ---------------------------------------------------
 
 def test_an_index_a_wrong_skip_left_in_place_still_answers_nobody(many, monkeypatch):  # noqa: F811
@@ -215,12 +283,66 @@ def test_a_leftover_build_file_is_gone_as_soon_as_the_runtime_makes_its_index_se
     monkeypatch.setattr(runtime, "evidence_reviews",
                         lambda require_existing=True: SimpleNamespace(resolver=node.index.resolver,
                                                                       reviews=node.index.reviews))
+    gate_held: list[bool] = []
+    real_shred = search_index.shred_orphan_builds
+
+    def shred(found_root):
+        gate_held.append(db_write_lock()._is_owned())
+        return real_shred(found_root)
+
+    monkeypatch.setattr(search_index, "shred_orphan_builds", shred)
     try:
         service = runtime.message_search_index()
         assert service.root == root
         assert not leftover.exists()                                        # before the first request, not 10 s on
         assert in_flight.exists()                                           # this process's own build is not touched
+        assert gate_held == [False]                                         # zero-writing a file never holds the gate
     finally:
         runtime._sweeper_stop.set()
         search_index._built(in_flight)
         in_flight.unlink(missing_ok=True)
+
+
+def test_a_caller_that_holds_the_write_gate_does_not_shred_under_it(many, monkeypatch):  # noqa: F811
+    """The gate is re-entrant, and some callers ask for the index service while they hold it. The shred then runs
+    on a thread of its own: the service comes back at once and the file still goes, never under the gate."""
+    from topos.permissions_v2 import search_index
+    from topos.permissions_v2.runtime import Runtime
+    from topos.storage.db.write_gate import with_db_write
+
+    node, _rebuilds = many
+    root = node.index.root
+    leftover = root / ".build-8899aabbccddeeff.db"
+    leftover.write_bytes(b"term bags in plain text")
+    runtime = object.__new__(Runtime)
+    runtime.pid = __import__("os").getpid()
+    runtime.protocol = node.protocol
+    runtime._message_search_index = None
+    runtime._sweeper = None
+    runtime._sweeper_stop = threading.Event()
+    runtime._refresh = None
+    monkeypatch.setattr(runtime, "evidence_reviews",
+                        lambda require_existing=True: SimpleNamespace(resolver=node.index.resolver,
+                                                                      reviews=node.index.reviews))
+    shredding = threading.Event()
+    seen: list = []
+    real_shred = search_index.shred_orphan_builds
+
+    def shred(found_root):
+        seen.append((threading.current_thread().name, db_write_lock()._is_owned()))
+        shredding.set()
+        return real_shred(found_root)
+
+    monkeypatch.setattr(search_index, "shred_orphan_builds", shred)
+    caller = threading.current_thread().name
+    try:
+        with with_db_write():
+            assert runtime.message_search_index().root == root              # handed out without waiting for it
+            assert shredding.wait(5)
+        deadline = __import__("time").monotonic() + 5
+        while leftover.exists() and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.01)
+        assert not leftover.exists()
+        assert len(seen) == 1 and seen[0][0] != caller and seen[0][1] is False
+    finally:
+        runtime._sweeper_stop.set()

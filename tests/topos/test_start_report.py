@@ -48,6 +48,23 @@ def test_a_mark_keeps_its_first_time_and_an_unknown_one_is_ignored():
     assert start_report.marked("something_else") is None
 
 
+def test_a_mark_that_is_set_returns_before_it_reads_the_setting_or_takes_the_lock(monkeypatch):
+    """The client calls ``mark("first_answer")`` for every request it finishes, for the life of the process."""
+    start_report.mark("first_answer", clock=_at(1.5))
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("a set mark must return on one plain read")
+
+    class Refuses:
+        __enter__ = __exit__ = never
+
+    with monkeypatch.context() as patch:
+        patch.setattr(start_report, "enabled", never)
+        patch.setattr(start_report, "_lock", Refuses())
+        start_report.mark("first_answer", clock=_at(9.0))
+    assert start_report.marked("first_answer") == pytest.approx(1.5)
+
+
 def test_off_marks_counts_and_writes_nothing(monkeypatch, caplog):
     monkeypatch.setenv(start_report.ENV, "off")
     start_report.mark("register", clock=_at(3.0))

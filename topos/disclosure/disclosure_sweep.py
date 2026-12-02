@@ -23,8 +23,9 @@ never this column, and the column is outside every reviewed surface, so writing 
 
 A row the sweep has redacted matches again, so an interrupted walk resumes by itself with no cursor to keep; there is
 no state in the database at all, with one exception that is off by default: with ``TOPOS_DISCLOSURE_VERIFY_KEPT`` on,
-``engine_config`` keeps when the last full walk finished and under which layer version (:data:`VERIFIED_KEY`), so a
-node that is started many times a day makes a full walk every :data:`VERIFY_SECONDS`, not at every start.
+``engine_config`` keeps when the last finished full walk began and under which layer version
+(:data:`VERIFIED_KEY`), so a node that is started many times a day makes a full walk every :data:`VERIFY_SECONDS`,
+not at every start.
 
 **How.** Journal entries, then messages, then AI-chat rows (:data:`ORDER`), each newest first (descending rowid), read
 in batches with no gate held. The model runs outside the write gate, one call at a time, at most :data:`CHUNK_ROWS`
@@ -92,8 +93,8 @@ ORDER = ("journal_entries", "conversation_messages", "ai_chat_messages", "locati
 COUNTS = ("rows", "fields_with_text", "current", "missing", "stale", "redacted", "failed", "not_written", "calls")
 
 Target = Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]
-#: ``engine_config`` key (``TOPOS_DISCLOSURE_VERIFY_KEPT``): when the last full walk finished, and the layer version
-#: it ran under. A time and a version string; nothing about any row.
+#: ``engine_config`` key (``TOPOS_DISCLOSURE_VERIFY_KEPT``): when the last finished full walk began, and the layer
+#: version it ran under. A time and a version string; nothing about any row.
 VERIFIED_KEY = "disclosure_sweep.verified"
 KEEP_ENV = "TOPOS_DISCLOSURE_VERIFY_KEPT"
 
@@ -121,8 +122,8 @@ def _layer_version() -> str:
 
 
 def verified_age(conn: sqlite3.Connection, *, now: float) -> Optional[float]:
-    """Seconds since the last full walk finished under THIS layer version, as ``engine_config`` keeps it. None when
-    none is kept, it ran under another version (every stored hash then reads as out of date: a full walk is owed
+    """Seconds since the last finished full walk began under THIS layer version, as ``engine_config`` keeps it.
+    None when none is kept, it ran under another version (every stored hash then reads as out of date: a full walk is owed
     at once), or its time is not in the past (the clock went back). None always means "walk in full"."""
     try:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='engine_config'").fetchone() is None:
@@ -140,7 +141,8 @@ def verified_age(conn: sqlite3.Connection, *, now: float) -> Optional[float]:
 
 
 def keep_verified(conn: sqlite3.Connection, *, at: float) -> None:
-    """A full walk finished at ``at`` (epoch seconds), under this layer version. One small gated write."""
+    """A full walk that began at ``at`` (epoch seconds) has finished, under this layer version. One small gated
+    write."""
     from ..core.state import set_engine_config_value
 
     set_engine_config_value(conn, VERIFIED_KEY, json.dumps({"at": int(at), "version": _layer_version()},
@@ -447,6 +449,7 @@ async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
             last_verify = clock() - age
     while not is_shutdown_requested():
         started = clock()
+        started_wall = wall()
         mode = "verify" if last_verify is None or started - last_verify >= verify_every else "pending"
         _REQUESTED.clear()
         unavailable = False
@@ -456,8 +459,10 @@ async def _catch_up(connect: Callable[[], Optional[sqlite3.Connection]], *,
             if mode == "verify" and result.get("finished"):
                 last_verify = started
                 if keeps:
+                    # The time the walk BEGAN, as `last_verify` above is: a row edited while the walk ran, behind
+                    # where it had already read, then waits no longer after a restart than without one.
                     try:
-                        await _with_connection(connect, lambda conn: keep_verified(conn, at=wall()))
+                        await _with_connection(connect, lambda conn: keep_verified(conn, at=started_wall))
                     except Exception as exc:  # noqa: BLE001 -- not kept: the next start walks in full, as before
                         logger.warning("PII disclosure sweep: last full walk not kept (%s)", type(exc).__name__)
         except Exception as exc:  # noqa: BLE001 -- the class name only, never a row
