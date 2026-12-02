@@ -41,6 +41,27 @@ live_db_watch.install_file_guard(exempt=[ROOT])
 os.environ.setdefault("TOPOS_KEY", "test-key")
 os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
 os.environ.setdefault("CONTROL_PLANE_URL", "")
+# No live model *downloads*: app startup fires topos.sanitization.prewarm on a
+# background thread, which fetches ~2.9GB of Hugging Face weights on a cold
+# cache and — in this suite's own words — "starved the app loop for minutes"
+# (tests/topos/test_control_plane_client.py::
+# test_threaded_client_answers_ping_while_app_loop_is_stalled). CI caches uv,
+# never the HF hub (.github/workflows/ci.yml), so every app startup in the
+# public lane raced that download; whichever test's startup landed inside the
+# window died on asgi-lifespan's 30s budget with a bare TimeoutError. That is
+# CI run 31293718827 (test_ingest_source_file_propagates_guard_denial), which
+# passed on rerun off the same commit. No test needs the real weights loaded at
+# startup: tests/test_prewarm_first_run.py drives the cache-probe helpers
+# directly and never calls prewarm_sanitization_models(). setdefault, so a lane
+# that genuinely wants the prewarm can still export the variable and opt in.
+#
+# HERE, above every topos import, and not one line lower. Settings reads the
+# environment once, when its module is first imported, and the handler imports
+# below are that first import. From 2026-08-15 to 2026-12-02 this line sat under
+# them: the variable was set, the session's settings never read it, and every
+# app start on those settings ran the real warm-up anyway. Nothing failed, so
+# nothing said so. tests/test_session_prewarm_off.py now does.
+os.environ.setdefault("SANITIZATION_PREWARM_ON_STARTUP", "false")
 
 # Bind the re-exporting handler modules NOW, before any test can patch
 # topos.core.state.get_db_connection.
@@ -68,21 +89,10 @@ import topos.core.handlers.ingest  # noqa: E402,F401
 topos_home_pin.patch_module_defaults()
 # No live-model calls from unit tests: cluster recomputes would otherwise try
 # the local Ollama labeler (auto mode). Labeler tests inject `complete`.
+# Safe below the imports, unlike the prewarm default above: its one reader
+# (vector_settings.cluster_llm_labels_mode) asks os.environ at every call and
+# no settings field carries it. A variable that settings reads belongs above.
 os.environ.setdefault("TOPOS_CLUSTER_LLM_LABELS", "off")
-# Nor live model *downloads*: app startup fires topos.sanitization.prewarm on a
-# background thread, which fetches ~2.9GB of Hugging Face weights on a cold
-# cache and — in this suite's own words — "starved the app loop for minutes"
-# (tests/topos/test_control_plane_client.py::
-# test_threaded_client_answers_ping_while_app_loop_is_stalled). CI caches uv,
-# never the HF hub (.github/workflows/ci.yml), so every app startup in the
-# public lane raced that download; whichever test's startup landed inside the
-# window died on asgi-lifespan's 30s budget with a bare TimeoutError. That is
-# CI run 31293718827 (test_ingest_source_file_propagates_guard_denial), which
-# passed on rerun off the same commit. No test needs the real weights loaded at
-# startup: tests/test_prewarm_first_run.py drives the cache-probe helpers
-# directly and never calls prewarm_sanitization_models(). setdefault, so a lane
-# that genuinely wants the prewarm can still export the variable and opt in.
-os.environ.setdefault("SANITIZATION_PREWARM_ON_STARTUP", "false")
 
 
 PRIVATE_PATH_HINTS = (

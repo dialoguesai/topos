@@ -9,6 +9,23 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Fixed
+- **A test session really runs with the privacy-filter warm-up off.** `[O]` `tests/conftest.py` set
+  `SANITIZATION_PREWARM_ON_STARTUP=false` below its own `import topos.core.handlers`. That import builds the settings
+  singleton, and settings read the environment once, so the session's settings kept the default (on). It had been so
+  since 15 Aug 2026, when the handler imports were added above the line. Every app start on those settings spawned
+  the real warm-up. Measured on one local run of `tests/topos`, `tests/engine` and `tests/sanitization` (4,613
+  passed): 20 app starts in 9 files of `tests/topos` each called `prewarm_sanitization_models` on a worker thread, the
+  first loaded the model in 4.2 s, and `prewarm._state` read `ready` instead of `idle` for every test after it. A
+  start through a helper that re-imports the settings built a new object after the variable was set and was not
+  affected, which is why it was 20 starts and not all of them. With an empty model cache the first of those calls
+  goes to the Hub for the weights (read from `hub_pipeline.load_pipeline`, not observed), which is what the variable
+  was added to stop. The line now sits above every topos import. No test needed the warm-up: the 9 files, and the 2
+  that run the filter during ingestion, pass with it off (105 tests). `TOPOS_CLUSTER_LLM_LABELS`, also set below the
+  imports, is read from the environment at every call and was never affected. Test:
+  `tests/test_session_prewarm_off.py` (two of its three tests fail on the old order; the third is their control).
+  Test bootstrap only: no product code changed.
+
 ## [1.5.61] — 2026-11-30
 
 ### Added
