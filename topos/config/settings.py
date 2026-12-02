@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     # hosted node's container then stops) or `disconnect` (the process stays up with its control-plane socket
     # closed until a local request or local work wakes it).
     topos_idle_sleep_action: str = Field("exit")
+    # How long a share that should have an index and is not proven served keeps an idle node awake, counted from
+    # when this process first saw it so. After that the share is a recorded debt (readiness keeps naming it) and the
+    # node may ask to sleep. 0: never, which was the rule before this setting; then a build in progress is not
+    # counted either. Read only while idle sleep is on.
+    topos_idle_sleep_owed_index_max_seconds: int = Field(1800)
     sync_cursor_retry_attempts: int = Field(3)
     sync_cursor_retry_delay_seconds: float = Field(0.5)
 

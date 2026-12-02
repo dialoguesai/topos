@@ -25,8 +25,18 @@ that any request reset would never run out. Work in hand is:
   (``sharing_readiness.in_hand``, the counts each lane's claim and each running job already keep);
 - the share-index catch-up pass after a restart, or a share index the node still owes (a grant that should have
   one, not proven served). A node that slept with an index unbuilt would, with the ``exit`` action, start every
-  rebuild again at its next start and might never finish one. The price: an index whose build keeps failing keeps
-  the node awake, and readiness's ``unserved_grants`` says which.
+  rebuild again at its next start and might never finish one. That used to have a price: an index whose build
+  keeps failing kept the node awake for good. It is bounded now
+  (``TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS``, 1800): a share counts for that long from when this process
+  first saw it owed, and after that it is a recorded debt, which readiness's ``unserved_grants`` keeps naming
+  and the next start takes up again. With the bound on, a share-index build that is running also counts,
+  whichever share it is for and whatever asked for it, so a build that has started is never cut by a sleep.
+  With the bound at 0 both are as they were: owed counts for ever, a running build is not seen;
+- a start that has not settled yet, while the start gate is on (``topos/start_gate.py``): a node must not fall
+  asleep before the work its start held back has been let go.
+
+A serving index that owes a refresh build is not work in hand, and never was: the refresh loop's queue is not
+read here. With ``TOPOS_INDEX_DEBT_DURABLE`` on that build is kept on disk and made after the next start.
 
 Any of these starts the idle clock again. Beside the clock, the owner must have made no interactive request for the
 whole setting (``answer_gate.owner_idle_seconds``, which keeps its own time), and at the moment of asking nothing
@@ -43,7 +53,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Optional
 
-from . import process_start
+from . import process_start, start_gate
 
 EXIT, DISCONNECT = "exit", "disconnect"
 ACTIONS = (EXIT, DISCONNECT)
@@ -78,6 +88,17 @@ def action() -> str:
     return value if value in ACTIONS else EXIT
 
 
+def owed_index_max_seconds() -> int:
+    """``TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS``: 1800 unless it is a number of 0 or more. 0 is the rule from
+    before the setting (an owed share index keeps the node awake for good, a running build is not counted)."""
+    from .config.settings import settings
+
+    try:
+        return max(0, int(getattr(settings, "topos_idle_sleep_owed_index_max_seconds", 1800)))
+    except (TypeError, ValueError):
+        return 1800
+
+
 def check_seconds(idle_seconds: int) -> float:
     return min(CHECK_SECONDS, max(0.5, idle_seconds / 10.0))
 
@@ -93,18 +114,51 @@ class LocalWork:
     jobs_queued: int = 0           # pipeline jobs queued, as each lane's claim last counted them
     backlog_pass: bool = False     # the share-index catch-up pass after a restart is running
     indexes_owed: int = 0          # share indexes that should serve and are not proven to
+    #: The bound on how long an owed share index counts (0: for ever, the rule from before the bound).
+    owed_index_max_seconds: int = 0
+    indexes_owed_within_bound: int = 0   # of ``indexes_owed``, those owed for less than the bound
+    build_running: bool = False    # a share-index build holds the build slot (read only with the bound on)
+    start_settled: bool = True     # the start gate has let background work go (always True with the gate off)
+
+    @property
+    def owed_in_hand(self) -> bool:
+        """Whether an owed share index still counts as work in hand."""
+        if self.owed_index_max_seconds <= 0:
+            return self.indexes_owed > 0
+        return self.indexes_owed_within_bound > 0
+
+    @property
+    def indexes_in_debt(self) -> int:
+        """Share indexes owed for longer than the bound: recorded, reported, and no longer a reason to stay awake."""
+        return 0 if self.owed_index_max_seconds <= 0 else max(0, self.indexes_owed - self.indexes_owed_within_bound)
 
     @property
     def in_hand(self) -> bool:
         return bool(self.owner_frames > 0 or self.answers or self.jobs_running > 0 or self.jobs_queued > 0
-                    or self.backlog_pass or self.indexes_owed > 0)
+                    or self.backlog_pass or self.owed_in_hand or self.build_running or not self.start_settled)
+
+
+def _build_running() -> bool:
+    """Whether a share-index build holds the build slot now (``search_index.BUILD_SLOT``: the owner-change queue and
+    the refresh loop both build under it). Read off the module only if something has already loaded it: a node that
+    shares nothing never imports it for this."""
+    import sys
+
+    module = sys.modules.get("topos.permissions_v2.search_index")
+    slot = getattr(module, "BUILD_SLOT", None)
+    try:
+        return bool(slot is not None and slot.locked())
+    except Exception:  # noqa: BLE001 -- unreadable: not counted, as before the bound
+        return False
 
 
 def local_work() -> LocalWork:
-    """Read from memory only: no query, and no lock but the two modules' own short ones."""
+    """Read from memory only: no query, and no lock but the modules' own short ones."""
     from .permissions_v2 import answer_gate, sharing_readiness
 
     queued, running, backlog_pass, indexes_owed = sharing_readiness.in_hand()
+    bound = owed_index_max_seconds()
+    within = sharing_readiness.owed(bound)[1] if bound > 0 else 0
     return LocalWork(
         owner_frames=answer_gate.owner_frames(),
         owner_idle_seconds=answer_gate.owner_idle_seconds(since=process_start.MONOTONIC, cap=10**9),
@@ -113,6 +167,10 @@ def local_work() -> LocalWork:
         jobs_queued=sum(queued.values()),
         backlog_pass=bool(backlog_pass),
         indexes_owed=int(indexes_owed),
+        owed_index_max_seconds=bound,
+        indexes_owed_within_bound=int(within),
+        build_running=bound > 0 and _build_running(),
+        start_settled=start_gate.settled(),
     )
 
 
@@ -151,7 +209,10 @@ class LocalRequestWakes:
 
     The node is reached locally over HTTP, on its port or its owner socket (both serve this app), so "a local
     request" is any HTTP request that is not one of the supervision reads above. While the node is awake, which
-    is always unless ``TOPOS_IDLE_SLEEP_ACTION=disconnect`` put it to sleep, this costs one attribute read."""
+    is always unless ``TOPOS_IDLE_SLEEP_ACTION=disconnect`` put it to sleep, this costs one attribute read.
+
+    The same test feeds the start gate (``topos/start_gate.py``): while a start is still being gated, such a
+    request counts as in hand until it is answered. Off, or once the start has settled, one more attribute read."""
 
     def __init__(self, app):
         from .core import state
@@ -162,10 +223,22 @@ class LocalRequestWakes:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             client = self._state.control_plane_client
-            if getattr(client, "asleep", False) is True:
+            asleep = getattr(client, "asleep", False) is True
+            gated = start_gate.pending()
+            if asleep or gated:
                 path = str(scope.get("path") or "")
                 if path not in SUPERVISION_PATHS and not path.startswith(SUPERVISION_PREFIX):
-                    client.note_local_activity("a local request")
+                    if asleep:
+                        client.note_local_activity("a local request")
+                    if gated:
+                        # The start gate: a local request somebody made holds background work back while it is
+                        # in hand, as a control-plane one does (topos/start_gate.py).
+                        start_gate.request_began()
+                        try:
+                            await self.app(scope, receive, send)
+                        finally:
+                            start_gate.request_ended()
+                        return
         await self.app(scope, receive, send)
 
 

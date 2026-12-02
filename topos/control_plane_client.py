@@ -16,7 +16,7 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from . import idle_sleep, process_start
+from . import idle_sleep, process_start, start_gate, start_report
 from .config.settings import settings
 from .permissions_v2 import answer_gate, away_config
 from .core.connection_resilience import (
@@ -822,8 +822,17 @@ class ControlPlaneClient:
                 task.add_done_callback(lambda _done: answer_gate.owner_frame_ended())
             self._inbound_tasks.add(task)
             task.add_done_callback(self._on_inbound_task_done)
+            if start_gate.pending():
+                # The start gate (topos/start_gate.py): a request somebody made holds background work back while
+                # it is in hand. The fast lane above never counts, as for idle sleep. One read once it has settled.
+                start_gate.request_began()
+                task.add_done_callback(lambda _done: start_gate.request_ended())
 
     def _on_inbound_task_done(self, task: asyncio.Task) -> None:
+        if task not in self._fast_inbound_tasks:
+            # The first request somebody made that this process finished handling (topos/start_report.py). Not the
+            # fast lane's: those are mostly the control plane's own timer reads.
+            start_report.mark("first_answer")
         self._inbound_tasks.discard(task)
         self._fast_inbound_tasks.discard(task)
 
@@ -1270,6 +1279,8 @@ class ControlPlaneClient:
             self._register_timed = True
             logger.info("engine_register sent %.1fs after the process started",
                         time.monotonic() - process_start.MONOTONIC)
+            start_report.mark("register")
+            start_gate.note_register()
         return sent
 
     # -- idle sleep (PRD_TOPOS_ASLEEP_STATE §4.3; what counts as idle: topos/idle_sleep.py) ------------------------
@@ -1349,6 +1360,10 @@ class ControlPlaneClient:
         # Noted before the send: the decision can be read while the send is still being written.
         timer.asked(request_id, now, routine_due_at)
         logger.info("idle sleep: nothing in hand for %.0fs; asking the control plane", idle_for)
+        if work.indexes_in_debt:
+            # A count only. Readiness goes on naming the shares, and the next start takes their builds up again.
+            logger.warning("idle sleep: asking with %d share index(es) still owed after %ds without a build",
+                           work.indexes_in_debt, work.owed_index_max_seconds)
         if not await self._send_ws_json(ws, {"id": request_id, "type": "engine_sleep_request", "payload": payload}):
             timer.stay(self._monotonic())
 

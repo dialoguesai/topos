@@ -41,6 +41,97 @@ The machine-readable twin of each release is
   this machine only and never from a browser page. On the first the node says goodbye (`system_sleep`) and holds
   its socket closed until the machine has slept and woken (the wake notice, the clocks, or 120 s with no sleep);
   on the second it connects at once. No shell calls them yet.
+- **A start report.** `[P]` One log line per process, `start_report …`, written when the start has settled (ten
+  quiet seconds after the first request somebody made was answered) or two minutes after startup, whichever is
+  first: seconds from the process's start to the database open, the first migrated connection, the first
+  `engine_register` and the first answered request; peak memory at the register and at the report (and memory
+  now, on Linux); CPU seconds; share indexes proven, missing and not yet proven; index builds run. Numbers and a
+  few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
+  measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
+- **A node that sleeps when idle loads no model at start.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, app
+  startup no longer loads the privacy filter ahead of any request and no longer imports torch. It starts no
+  prewarm task at all, so the prewarm status the shell reads stays at rest, as it does with the setting off. The
+  first row that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
+  (`ModelCache.acquire` calls `torch_runtime.configure`), so the August deadlock's mitigation holds whichever way
+  torch arrives. `TOPOS_TORCH_AT_START` says so explicitly either way. Measured on an empty node: 220 MB at the
+  first register and 228 MB at its peak, against 341 to 354 MB at the register and a peak of about 1,150 MB
+  before. A node with idle sleep off starts exactly as it did; `SANITIZATION_PREWARM_ON_STARTUP` keeps its default.
+  The start report gains `torch_loaded` and `models_loaded`. Tests:
+  `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
+  constructor in the package to the model cache's loaders.
+- **A start gate, off by default: serve first.** `[P]` With `TOPOS_START_GATE=on`, the work a start used to
+  begin on fixed delays waits until the start has settled: the first `engine_register` is out and no request a
+  person made has been in hand for `TOPOS_START_QUIET_SECONDS` (10), or `TOPOS_START_SETTLE_MAX_SECONDS` (120)
+  have passed since the register (since the process started, on a node that never registered). It then lets the
+  starters go two seconds apart, in order: builds of shares with no index, the refresh loop, pipeline recovery
+  and the graph reconcile, the pipeline lanes and their catch-up queueing, the first full index sweep, the
+  upgrade runner's heavy steps, the NSFW and PII sweeps, the two schedulers, the scope head's warm and the
+  privacy filter's load. Not held back: opening the database, connecting, registering, loading the sharing
+  runtime, the start-up basis check of each share's index, and storing a delivered write. "A request a person
+  made" is idle sleep's test (a control-plane request outside the fast lane; a local request that is not a
+  supervision read). Once settled it stays settled. It decides only when background work may begin; nothing
+  that decides what a request receives reads it. Off, every starter keeps its own fixed delay. The start report
+  gains `gate`, `settled_s` and `settled_by`. Tests: `tests/topos/test_start_gate.py`.
+- **Durable index debt, off by default.** `[P]` With `TOPOS_INDEX_DEBT_DURABLE=on`, the builds the refresh loop
+  owes are written to its state file as they are queued (`owed`: share id to cause words) and queued again at
+  the first observation after a start, for every share that is still an active search share. Two kinds of owed
+  build used to live only in memory and were lost when the process exited before they ran: one queued because
+  the browsing interests moved, and one queued because the facts moved (the new fact digest was kept at once, so
+  the next start saw no move). The share then served what it held, without what was new, until something else
+  rebuilt it. A process that dies inside an interest refresh (`interest_run_open`) asks for those shares' builds
+  at its next start. Off, the loop and its file are exactly as before. Tests:
+  `tests/topos/test_cheap_restarts_durable_debt.py`.
+- **The PII sweep's full walk is every six hours, not every start; off by default.** `[P]` The disclosure sweep
+  reads and hashes every row once after startup and every six hours, but "when did the last full walk finish"
+  was a local variable, so every start made one. With `TOPOS_DISCLOSURE_VERIFY_KEPT=on`, `engine_config` keeps
+  when the last finished full walk began and the layer version it ran under (`disclosure_sweep.verified`); a
+  start within six hours of that, under the same version, begins with a pending walk, and the next full walk comes when it
+  would have come had the process never stopped. Another layer version, a time in the future, an unreadable
+  value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
+  Tests: `tests/topos/test_disclosure_verify_kept.py`.
+- **Idle sleep finishes a build it started, and is no longer held awake for good by one that cannot be made.**
+  `[P]` `TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS` (1800; read only while idle sleep is on). A share that should
+  have an index and is not proven served counts as work in hand for that long from when this process first saw
+  it owed, per share, starting again if it is served and later owed again. After that it is a recorded debt: the
+  node may ask to sleep, the log says how many it asked with, readiness goes on naming the share
+  (`unserved_grants`, `catching_up`), and the next start takes its build up again. With the bound on, a
+  share-index build that is running (the build slot is held) is work in hand too, so a sleep never cuts one;
+  and so is a start that the start gate has not yet settled. At 0 the rule is the one from before: an owed index
+  keeps the node awake for ever and a running build is not read. Nothing new is sent to the control plane.
+  Tests: `tests/topos/test_idle_sleep_owed_indexes.py`.
+- **A clean stop truncates the write-ahead log and says it was clean.** `[P]` After its writers have stopped, a
+  clean stop folds the database's write-ahead log back and truncates it, spending at most two seconds (SQLite's
+  wait for a busy database is capped at that, and a copy still running when it passes is interrupted, which
+  leaves a valid shorter log). Nothing checkpointed at stop before: a node with a 3.2 GiB database carried a
+  131 MiB log into its next start. `TOPOS_STOP_CHECKPOINT=off` skips it. A record beside the database,
+  `stop-state.json` (`clean`, `at`, `reason`, `version`), is written `clean: false` at each start and
+  `clean: true` at a clean stop, and the start report says `last_stop=clean|unclean|unknown`. Nothing else
+  reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
+  source to hold that. The record follows the report's switch (`TOPOS_START_REPORT=off`: neither read nor
+  written). Both act only on the database file the process has open, never on a default path.
+  Tests: `tests/topos/test_stop_state.py`.
+- **A pin on what every share index's basis binds.** `[P]` `tests/topos/test_index_basis_pin.py` fails when a
+  change moves the index format, the member-vector rule, the review guard's version, a rubric's or the
+  assessment model's revision, a fact catalog, the Off-limits closure's version or revision contract, the
+  protection clock's contract, or the set of fields a basis carries. Each of those makes every index built
+  before it stale at the next start, with each share refused until its index is rebuilt. That stays; the pin
+  makes it deliberate, and its message asks for a changelog note. It changes nothing an index is judged by.
+
+### Fixed
+- **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured
+  on one start as 149 s then 111 s for one share and 106 s then 88 s for another. The start-up queue asked again
+  for the share whose build was already running, which reads as a new owner change and is built once more;
+  `request_missing` now leaves out what is queued or building. And the refresh loop's restore, queued because the
+  file was gone, could run before the observation that would have settled it and rebuild a share the queue had
+  just published; `run_pending` now settles such an entry, with no build, when the index is there again and
+  passes the request path's own basis check (`check_own(members=False)`). Only a restore queued for a drop is
+  settled this way, never a build owed by an index that kept serving: the entry's causes are read again under
+  the loop's lock when it is settled, so a cause that arrived while the check ran keeps the entry owed and
+  built. A pass that builds nothing writes no receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
+- **A build file a dead run left is shredded when the runtime makes its index service**, not at the first sweep
+  ten seconds later. Such a file holds its members' term bags in plain text. A build of the running process is
+  never touched, and the shred never runs under the write gate (a caller that holds the gate gets it on a
+  thread of its own). Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
 
 ## [1.5.61] — 2026-11-30
 

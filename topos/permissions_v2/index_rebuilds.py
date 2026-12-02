@@ -186,8 +186,9 @@ class IndexRebuilds:
         return self.request(most_read_first(fresh, self.ledger.question_counts(now=now)))
 
     def request_missing(self) -> list[str]:
-        """Every active search grant with no index file here, most-read first: after a start, the builds a restart may
-        have lost between an owner change's acknowledgement and its build. Returns the grants asked for."""
+        """Every active search grant with no index file here and no build already queued or running, most-read first:
+        after a start, the builds a restart may have lost between an owner change's acknowledgement and its build.
+        Returns the grants asked for."""
         from .search_index import index_path
         now = int(self.clock())
         missing = []
@@ -200,6 +201,12 @@ class IndexRebuilds:
                 if (policy.versions.capability in RELEASABLE_SEARCH_CAPABILITIES
                         and not index_path(self.root, row["grant_id"]).exists()):
                     missing.append(row["grant_id"])
+        # A share whose build is queued or running has no file yet either, and is not a build a restart lost. Asked
+        # for again, the running one read as a new owner change and was built once more after its own build
+        # (``request``): measured on a 30 Nov 2026 start, one share built for 149 s and then again for 111 s.
+        with self._cond:
+            in_hand = set(self._queue) | ({self._running} if self._running is not None else set())
+        missing = [grant_id for grant_id in missing if grant_id not in in_hand]
         if not missing:
             return []
         return self.request(most_read_first(missing, self.ledger.question_counts(now=now)))
@@ -259,6 +266,10 @@ class IndexRebuilds:
             self._cond.wait(max(0.0, min(waits)) if waits else None)
 
     def _run(self) -> None:
+        from .. import start_gate
+        # Serve first (topos/start_gate.py): with the start gate on, the builds a start asked for (shares with no
+        # index) begin once the start has settled, ahead of everything else it holds back. They stay owed meanwhile.
+        start_gate.wait("missing_index_builds", stop=lambda: self._closed)
         while True:
             with self._cond:
                 grant_id = self._next()

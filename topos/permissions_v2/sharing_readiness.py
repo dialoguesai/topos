@@ -32,6 +32,7 @@ Every name here is a count, a code or one of the node's own grant ids; nothing a
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 import time
 from pathlib import Path
@@ -63,6 +64,7 @@ _served: set = set()                 # index file names proven served
 _backlog_pass = False                # the refresh loop's startup_backlog pass is running
 _queued: dict = {}                   # pipeline lane -> {kind: jobs queued}, as its last claim counted them
 _running: dict = {}                  # pipeline kind -> jobs running now
+_owed_since: dict = {}               # index file name -> monotonic time this process first saw it owed, unbroken
 
 
 def _known_kinds() -> frozenset:
@@ -200,6 +202,40 @@ def in_hand() -> tuple[dict, dict, bool, int]:
         return queued, running, _backlog_pass, owed
 
 
+def index_counts() -> tuple[int, int, int, int] | None:
+    """For the start report (``topos/start_report.py``): how many shares should have an index, and of those how
+    many are proven served, have no index file at all, or have a file not proven yet. None while the grants are not
+    known. This module's memory and one ``stat`` per expected file; no file is opened and nothing is queried."""
+    with _lock:
+        if _expected is None or _root is None:
+            return None
+        root, names, served = _root, list(_expected), set(_served)
+    proven = sum(1 for name in names if name in served)
+    missing = 0
+    for name in names:
+        if name not in served:
+            try:
+                missing += not os.path.exists(os.path.join(root, name))
+            except OSError:
+                pass
+    return len(names), proven, missing, len(names) - proven - missing
+
+
+def owed(max_seconds: float, *, clock: Callable[[], float] = time.monotonic) -> tuple[int, int]:
+    """For idle sleep's bound (``topos/idle_sleep.py``): how many shares that should have an index are not proven
+    served, and how many of those have been so for less than ``max_seconds`` since this process first saw it. The
+    clock for a share starts again when it is served and later owed again. (0, 0) while the grants are not known.
+    Memory only, as ``in_hand`` is."""
+    now = clock()
+    with _lock:
+        names = [] if _expected is None else [name for name in _expected if name not in _served]
+        for name in [name for name in _owed_since if name not in names]:
+            del _owed_since[name]
+        for name in names:
+            _owed_since.setdefault(name, now)
+        return len(names), sum(1 for name in names if now - _owed_since[name] < max_seconds)
+
+
 # -- the object -----------------------------------------------------------------------------------------------------
 
 def _search_on() -> bool:
@@ -252,3 +288,4 @@ def reset() -> None:
         _root, _expected, _served, _backlog_pass = None, None, set(), False
         _queued.clear()
         _running.clear()
+        _owed_since.clear()

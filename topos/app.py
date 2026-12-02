@@ -353,16 +353,32 @@ async def startup_event() -> None:
     # one thread per core (twenty-six here); each can need the GIL to refcount a
     # Python-owned tensor, and on 2026-08-15 that deadlocked the event loop twelve
     # times (TensorImpl::incref_pyobject -> gil_scoped_acquire -> take_gil).
+    # A node that sleeps when idle leaves this to the first model it loads (torch_runtime.at_start,
+    # TOPOS_TORCH_AT_START): the model cache bounds the pools before every load, so the order above still holds.
     try:
-        from .engine.torch_runtime import configure as _configure_torch
+        from .engine.torch_runtime import at_start as _torch_at_start, configure as _configure_torch
 
-        _configure_torch()
+        if _torch_at_start():
+            _configure_torch()
+        else:
+            logger.info("torch is not imported at startup; the first model load bounds its threads")
     except Exception:  # noqa: BLE001 — never block startup on a tuning call
         logger.debug("torch runtime configuration skipped", exc_info=True)
+    from . import start_gate
+
     # Scope-shadow warm, deliberately HERE: before any request and before the accelerator
     # models load. Loading the head mid-request instead put a 265 MB load in flight next
     # to live Metal work. No-ops unless shadow is armed; never raises.
-    await asyncio.to_thread(_warm_scope_shadow)
+    # With the start gate on it waits its turn instead (topos/start_gate.py): the gate lets it go only once no
+    # request has been in hand for the quiet time, which is the same "not next to a request" by another route.
+    if start_gate.enabled():
+        async def _warm_scope_shadow_after_the_gate() -> None:
+            await start_gate.wait_async("scope_shadow")
+            await asyncio.to_thread(_warm_scope_shadow)
+
+        _spawn_background(_warm_scope_shadow_after_the_gate(), name="startup-scope-shadow")
+    else:
+        await asyncio.to_thread(_warm_scope_shadow)
     # Tests may inject an in-memory connection before startup.
     # Avoid initializing file-backed services in that case.
     if state.db_conn is None:
@@ -488,6 +504,7 @@ async def startup_event() -> None:
                     return count
 
                 try:
+                    await start_gate.wait_async("pipeline_recovery")   # at once with the gate off
                     recovered = await asyncio.to_thread(_run)
                     if recovered:
                         logger.info("Recovered stale pipeline jobs on startup: count=%s", recovered)
@@ -564,11 +581,24 @@ async def startup_event() -> None:
         _spawn_background(local_serving.watchdog(settings.engine_ollama_base_url), name="local-model-watchdog")
     except Exception as e:  # noqa: BLE001
         logger.warning("Local model watchdog at startup failed (non-fatal): %s", type(e).__name__)
-    if getattr(settings, "sanitization_prewarm_on_startup", True):
+    # The privacy filter's load ahead of any request: the setting, and never on a node that sleeps when idle
+    # (sanitization.prewarm.at_startup). Decided HERE, not inside the task: a node that does not prewarm starts no
+    # task at all, so its prewarm status stays at rest, exactly as it always has with the setting off. Left to the
+    # task, the skip rewrote that status to "ready, 0 models of 0" on every start.
+    _prewarm_at_start = bool(getattr(settings, "sanitization_prewarm_on_startup", True))
+    if _prewarm_at_start:
+        try:
+            from .sanitization.prewarm import at_startup as _sanitization_prewarm_at_startup
+
+            _prewarm_at_start = _sanitization_prewarm_at_startup()
+        except Exception:  # noqa: BLE001 -- unreadable: the setting alone, as before
+            logger.debug("sanitization prewarm decision unreadable; using the setting", exc_info=True)
+    if _prewarm_at_start:
         async def _prewarm_sanitization() -> None:
             try:
                 from .sanitization.prewarm import prewarm_sanitization_models
 
+                await start_gate.wait_async("sanitization_prewarm")   # at once with the gate off
                 await asyncio.to_thread(prewarm_sanitization_models)
             except Exception as prewarm_exc:  # noqa: BLE001
                 logger.warning("Sanitization prewarm at startup failed (non-fatal): %s", prewarm_exc)
@@ -620,6 +650,8 @@ async def startup_event() -> None:
             await asyncio.to_thread(_mint_local_identity)
         except Exception as e:  # noqa: BLE001
             logger.warning("Local identity at startup failed (non-fatal): %s", type(e).__name__)
+        # No control plane to register with: for the start gate this node is "registered" from here.
+        start_gate.note_register()
         logger.info("Local-only mode: no account connected; the control plane is not contacted.")
     elif settings.topos_control_plane_url:
         if settings.hosted_pool_lease_enabled:
@@ -744,6 +776,29 @@ async def startup_event() -> None:
         state.engine_presence_task = asyncio.create_task(_presence_loop())
     start_runtime_update_monitor()
     start_update_hotkey_listener()
+    try:
+        # How the last run ended, as one word in the start report, and this run marked as running
+        # (topos/stop_state.py). Beside the database this process actually has open, and never read by anything
+        # that decides: a node behaves the same after a clean stop and after a kill.
+        from . import stop_state
+        from .core.state import get_db_connection as _get_conn_for_stop_record
+
+        _stop_conn = state.db_conn if state.db_conn is not None else _get_conn_for_stop_record()
+        state.stop_record_database = stop_state.database_of(_stop_conn) if _stop_conn is not None else None
+        stop_state.at_start(state.stop_record_database)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Stop record at startup skipped (non-fatal): %s", type(e).__name__)
+    try:
+        # One log line saying what this start cost (topos/start_report.py): written when the start has settled, or
+        # two minutes from here. Seconds, megabytes and counts only. Off with TOPOS_START_REPORT=off.
+        from . import start_report
+
+        start_report.settled_by(start_gate._report_settled)   # the gate's word with the gate on, else the report's
+        start_report.note("gate", "on" if start_gate.enabled() else "off")
+        if start_report.enabled():
+            _spawn_background(start_report.watch(), name="start-report")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Start report at startup failed (non-fatal): %s", type(e).__name__)
 
     # Upgrade runner: plan/stamp cheaply, but defer heavy re-derivation until the
     # UI can bootstrap (CP connected + grace). Fresh installs stamp-and-skip.
@@ -762,11 +817,15 @@ async def startup_event() -> None:
             # handle used to be discarded, so nothing could reap the thread even
             # if it wanted to.
             state.upgrade_runner_stop = threading.Event()
+            # With the start gate on, "ready" is the gate letting the runner go, which already is the wait the
+            # grace stood for; and the runner must not give up on "ready" before the gate's own ceiling.
+            _gated = start_gate.enabled()
             state.upgrade_runner_thread = _start_upgrades(
                 _upgrade_conn,
                 ready_event=_upgrade_ready,
-                ui_grace_s=_upgrade_ui_grace(),
-                ready_timeout_s=_upgrade_ready_timeout(),
+                ui_grace_s=0.0 if _gated else _upgrade_ui_grace(),
+                ready_timeout_s=(_upgrade_ready_timeout() + start_gate.settle_max_seconds() + 60.0
+                                 if _gated else _upgrade_ready_timeout()),
                 stop_event=state.upgrade_runner_stop,
             )
 
@@ -776,6 +835,7 @@ async def startup_event() -> None:
                         await state.control_plane_client.wait_until_connected(
                             timeout_s=_upgrade_ready_timeout()
                         )
+                    await start_gate.wait_async("upgrades")   # at once with the gate off
                 except Exception as ready_exc:  # noqa: BLE001
                     logger.debug("Upgrade UI-ready wait ended: %s", ready_exc)
                 finally:
@@ -877,3 +937,14 @@ async def shutdown_event() -> None:
     # Again, last: a worker drained above could have started a rebuild after the
     # first pass, and one awaited from an executor thread would hold exit open.
     await _reap_rebuild_children()
+    # A clean stop's own last step (topos/stop_state.py): the writers above have stopped, so the write-ahead log is
+    # folded back and truncated (at most two seconds; TOPOS_STOP_CHECKPOINT=off skips it), and the record beside the
+    # database says this run ended cleanly. Off the loop. A process that never gets here leaves "running" behind.
+    try:
+        from . import stop_state
+
+        _stopped_database, state.stop_record_database = state.stop_record_database, None
+        if _stopped_database is not None:
+            await asyncio.to_thread(stop_state.at_clean_stop, run.reason, _stopped_database)
+    except Exception as exc:  # noqa: BLE001 -- a stop goes on whatever happens here
+        logger.debug("clean stop record skipped: %s", type(exc).__name__)
