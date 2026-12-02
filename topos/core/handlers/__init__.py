@@ -148,6 +148,7 @@ from . import (  # noqa: F401  (imported for handler registration side effects)
     filter_lab,
     enrichment_lab,
     home_chat,
+    moments,
     routines,
     device,
     messages,
