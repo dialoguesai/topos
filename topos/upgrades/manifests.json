@@ -1596,6 +1596,14 @@
       ]
     },
     {
+      "version": "1.5.62",
+      "summary": "A node says goodbye before a planned close and can sleep when idle (off by default); a start serves first, loads no model under idle sleep, and builds each missing share index once.",
+      "steps": [],
+      "notes": [
+        "No migration and no upgrade step. New behaviour is off unless set, except three things: a start-report log line, a write-ahead-log checkpoint with a stop record at a clean stop, and the two fixes that stop a missing share index being built twice."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

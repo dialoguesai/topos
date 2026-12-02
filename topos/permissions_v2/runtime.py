@@ -232,17 +232,38 @@ class Runtime:
             raise PolicyError("configuration_restart_required")
         if not switches.on(switches.MESSAGE_SEARCH):
             raise PolicyError("message_search_disabled")
-        from .search_index import SearchIndexService, root_for, local_passage_embedder
+        from .search_index import SearchIndexService, root_for, local_passage_embedder, shred_orphan_builds
         from topos.storage.db.write_gate import with_db_write
+        made = None
         with with_db_write():
             reviews = self.evidence_reviews(require_existing=True)
             if (self._message_search_index is None or self._message_search_index.resolver is not reviews.resolver
                     or self._message_search_index.reviews is not reviews.reviews):
-                self._message_search_index = SearchIndexService(ledger=self.protocol.ledger, resolver=reviews.resolver,
-                    reviews=reviews.reviews, root=root_for(self.protocol.canonical_database),
-                    passage_embedder=local_passage_embedder)
+                self._message_search_index = made = SearchIndexService(
+                    ledger=self.protocol.ledger, resolver=reviews.resolver, reviews=reviews.reviews,
+                    root=root_for(self.protocol.canonical_database), passage_embedder=local_passage_embedder)
                 self._start_sweeper()
-            return self._message_search_index
+            index = self._message_search_index
+        if made is not None:
+            # A build file left by a run that died mid-build holds its members' term bags in plain text. The sweep
+            # shreds them, but its first round comes 10 s later (and later still behind a start gate), so they go
+            # now. This process owns the root (the protocol lock), and a build of its own in flight is never
+            # touched (`search_index._BUILDING`).
+            self._shred_leftover_builds(made.root, shred_orphan_builds)
+        return index
+
+    @staticmethod
+    def _shred_leftover_builds(root, shred) -> None:
+        """Never under the write gate: a shred zero-writes the whole file and syncs it, and the gate would be held
+        for the size of a dead run's build file by whichever thread first made the service, which after a kill
+        mid-build is the start a request is waiting on. The sweep's own shred has run outside the gate since
+        1.4.4. Nothing serves from a build file, so the service is handed out without waiting for this. A caller
+        that itself holds the gate (it is re-entrant) gets the shred on a thread of its own instead."""
+        from topos.storage.db.write_gate import db_write_lock
+        if not db_write_lock()._is_owned():
+            shred(root)
+            return
+        threading.Thread(target=shred, args=(root,), name="p2c-leftover-builds", daemon=True).start()
 
     def record_keys_root(self):
         """The one RecordKeys store (opaque_ids) both the locator view and search use: one key per grant."""
@@ -367,6 +388,10 @@ class Runtime:
         stop = self._sweeper_stop
 
         def loop():
+            from topos import start_gate
+            # Serve first (topos/start_gate.py): with the start gate on, the first full sweep waits until the start
+            # has settled. A request never waits for a sweep: it makes its own checks of its own share's index.
+            start_gate.wait("index_sweep", stop=stop.is_set)
             while not stop.wait(interval):
                 index = self._message_search_index
                 if index is not None:

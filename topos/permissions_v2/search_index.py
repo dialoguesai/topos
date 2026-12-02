@@ -1182,6 +1182,8 @@ class SearchIndexService:
         # `rebuild` itself returns; never an id or a reason.
         search_timing.index_event("index_rebuild", index_path(self.root, grant_id), time.perf_counter() - started,
                                   state=result.get("state"), members=result.get("member_count"))
+        from topos import start_report
+        start_report.count("builds")   # the start report's count of builds since the process started
         return result
 
     def _rebuild_now(self, grant_id: str, *, now: int | None = None) -> dict:

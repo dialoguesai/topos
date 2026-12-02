@@ -9,7 +9,9 @@ from typing import Any, Literal, Tuple
 
 from websockets.exceptions import InvalidStatus, InvalidURI
 
-ConnectionState = Literal["idle", "connecting", "connected", "backing_off", "degraded", "stopping"]
+# "asleep": the control-plane client closed on purpose (an accepted idle sleep, the operating system's sleep
+# notice) and is not reconnecting until something wakes it.
+ConnectionState = Literal["idle", "connecting", "connected", "backing_off", "degraded", "stopping", "asleep"]
 FailureCategory = Literal["none", "auth", "ssl", "network", "protocol", "timeout", "unknown"]
 
 
