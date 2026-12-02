@@ -24,11 +24,16 @@ from topos.control_plane_client import ControlPlaneClient
 from topos.permissions_v2 import sharing_readiness
 
 FIELD = re.compile(r"[a-z][a-z0-9_]*=(?:-|-?[0-9]+(?:\.[0-9]+)?|[a-z][a-z0-9_]{0,23})")
+#: The clock's origin for every test here, pinned in ``_fresh``: these tests assert at exact boundaries ("not at
+#: 70.9 s, at 71.0 s"), and on the process's real start time, an arbitrary fraction, two times that are 120 s
+#: apart subtract to 120 on one run and to 119.99999999999999 on the next (tests/topos/test_start_gate.py).
+ORIGIN = 1_000.0
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     monkeypatch.delenv(start_report.ENV, raising=False)
+    monkeypatch.setattr(process_start, "MONOTONIC", ORIGIN)
     start_report._reset_for_tests()
     sharing_readiness.reset()
     yield

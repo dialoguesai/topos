@@ -26,18 +26,23 @@ from topos import process_start, start_gate, start_report
 from topos.control_plane_client import ControlPlaneClient
 
 PACKAGE = Path(start_gate.__file__).resolve().parent
-START = process_start.MONOTONIC
+#: The clock's origin for every test here: the process's start, pinned (``_fresh``) to a number whose sums with
+#: whole and half seconds are exact. These tests assert AT a boundary ("not at 12.9 s, at 13.0 s"), and the gate
+#: computes "how long since" by subtracting two times on that origin. On the real origin, an arbitrary fraction,
+#: (origin + 123.0) - (origin + 3.0) is 120 on one run and 119.99999999999999 on the next: they passed here and on
+#: two CI runs, and four boundary assertions failed on a third, whose runner's process had started at 52.278615356.
+ORIGIN = 1_000.0
 
 
 class Clock:
     def __init__(self, at: float = 0.0):
-        self.now = START + at
+        self.now = process_start.MONOTONIC + at
 
     def __call__(self) -> float:
         return self.now
 
     def at(self, seconds: float) -> "Clock":
-        self.now = START + seconds
+        self.now = process_start.MONOTONIC + seconds
         return self
 
 
@@ -45,6 +50,7 @@ class Clock:
 def _fresh(monkeypatch):
     for name in (start_gate.ENV, start_gate.QUIET_ENV, start_gate.MAX_ENV):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(process_start, "MONOTONIC", ORIGIN)
     start_gate._reset_for_tests()
     start_report._reset_for_tests()
     yield
@@ -205,10 +211,10 @@ def test_the_start_report_takes_settled_from_the_gate_when_it_is_on(gate_on, mon
     start_report.settled_by(start_gate._report_settled)
     start_report.mark("first_answer", clock=Clock(1.0))
     assert start_gate._report_settled() is False                        # on, and no register yet
-    assert start_report.due(started=START, clock=Clock(60.0)) is None   # answered long ago, but not settled
+    assert start_report.due(started=process_start.MONOTONIC, clock=Clock(60.0)) is None   # answered, not settled
     monkeypatch.setenv(start_gate.ENV, "off")
     assert start_gate._report_settled() is None                         # off: the report's own rule
-    assert start_report.due(started=START, clock=Clock(60.0)) == "settled"
+    assert start_report.due(started=process_start.MONOTONIC, clock=Clock(60.0)) == "settled"
 
 
 def test_settling_puts_when_and_why_in_the_start_report(gate_on):
