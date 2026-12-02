@@ -10,11 +10,13 @@ import threading
 import time
 import weakref
 from typing import Any, Awaitable, Callable, Dict
+from uuid import uuid4
 
 import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from . import idle_sleep, process_start, start_gate, start_report
 from .config.settings import settings
 from .permissions_v2 import answer_gate, away_config
 from .core.connection_resilience import (
@@ -54,6 +56,24 @@ PING_TIMEOUT_SECONDS = 90.0
 INBOUND_DRAIN_SECONDS = 5.0
 #: What an ask that arrives while the node is stopping is answered with, at once.
 STOPPING_ERROR = "Engine is stopping. Retry shortly."
+#: Asleep state (PRD_TOPOS_ASLEEP_STATE §4.2): the node says ``engine_goodbye`` before it closes on purpose, so the
+#: control plane reads the close as "asleep" and not as a crash. The frame carries no ``status``: a control plane
+#: from before the goodbye drops an unknown frame silently only when it has no terminal status. Its send gets this
+#: long, inside the 10 s a stop gives the client; a socket that cannot take it is closed without it.
+GOODBYE_SEND_SECONDS = 2.0
+GOODBYE_REASONS = ("stopping", "idle", "system_sleep")
+#: The wall clock running this far ahead of the monotonic clock means the machine was suspended: the monotonic
+#: clock stands still through a suspend, the wall clock does not. Far above the corrections a running machine's
+#: clock gets, and under the 75 s of silence after which the control plane stops sending a socket requests (its
+#: ``engine_relay_silent_refuse_seconds``), so a sleep the control plane noticed is always long enough to be told.
+WALL_CLOCK_JUMP_SECONDS = 30.0
+#: A reconnect backoff, and a sleep the node is waiting out, are waited in slices of this long, so a machine that
+#: wakes, or a request to connect now, is acted on within a second.
+BACKOFF_SLICE_SECONDS = 1.0
+#: After the operating system's sleep notice the socket stays closed until the machine has slept and woken (the
+#: wake notice, or the clocks saying so). If neither comes within this long the machine did not sleep after all.
+SYSTEM_SLEEP_HOLD_SECONDS = 120.0
+_PRESENCE_TYPES = frozenset({"engine_register", "engine_heartbeat"})
 #: NR166 R3a. How long, in seconds since this client read it off the socket, a relayed request of each type may
 #: have waited when a handler slot comes free for it. Past that the control plane has stopped waiting: its relay
 #: budget for the type has run out and the asker already has its "try again", so the work (a share search holds
@@ -269,6 +289,38 @@ class ControlPlaneClient:
             )
         )
 
+        # -- Asleep state (PRD_TOPOS_ASLEEP_STATE §4.2, §4.3, §4.6) ----------------------------------------------
+        # One goodbye per connection: a stop that follows an idle sleep or a sleep notice finds it already said.
+        self._goodbye_sent = False
+        # Both clocks, read together when this client last knew its connection alive (a connect, a frame read). At
+        # the next connect the wall clock's lead over the monotonic one since then is how long the machine was
+        # suspended in between. Attributes, so a test can move the wall clock.
+        self._wall_clock: Callable[[], float] = time.time
+        self._monotonic: Callable[[], float] = time.monotonic
+        self._clock_anchor: tuple[float, float] | None = None
+        # Seconds suspended before the connection now open, until a register or heartbeat has carried them.
+        self._wall_clock_jump: float | None = None
+        self._register_timed = False
+        # Closed on purpose and staying closed (an accepted idle sleep, the operating system's sleep notice):
+        # `_run` neither reconnects nor backs off while this is set. `wake` clears it.
+        self._asleep = False
+        self._asleep_reason = ""
+        self._asleep_until: float | None = None   # a sleep notice's hold ends here at the latest (monotonic)
+        # `reconnect_now` (any thread): the backoff being waited out ends at its next slice.
+        self._reconnect_asked = False
+        # Idle sleep. Off (0) unless TOPOS_IDLE_SLEEP_SECONDS is above 0; only then does `_run` start its check.
+        self._idle_seconds = idle_sleep.seconds()
+        self._idle_action = idle_sleep.action()
+        self._idle_check_seconds = idle_sleep.check_seconds(self._idle_seconds)
+        self._idle_timer: idle_sleep.IdleTimer | None = (
+            idle_sleep.IdleTimer(self._idle_seconds, now=time.monotonic()) if self._idle_seconds > 0 else None)
+        self._sleep_task: asyncio.Task | None = None
+        self._idle_exit_pending = False
+        # What idle sleep reads and calls. Attributes: the app wires the exit, tests replace the readers.
+        self.local_work: Callable[[], idle_sleep.LocalWork] = idle_sleep.local_work
+        self.next_routine_due_at: Callable[[], Awaitable[str | None]] = idle_sleep.next_routine_due_at
+        self.on_idle_exit: Callable[[], Any] | None = None
+
     def _set_state(self, state: ConnectionState) -> None:
         if self._state == state:
             return
@@ -297,6 +349,7 @@ class ControlPlaneClient:
             return
         self._stop_requested = False
         self._draining = False
+        self._asleep = False
         try:
             # Engine handlers run here — the loop the app lives on.
             self._handler_loop = asyncio.get_running_loop()
@@ -344,6 +397,8 @@ class ControlPlaneClient:
                 pass
             loop.close()
             self._loop = None
+            # After the loop is gone, so the stop this starts finds no loop to schedule on and takes the plain path.
+            self._fire_idle_exit()
 
     def _restart_if_task_stopped(self) -> None:
         # Self-heal if the reconnect loop exited unexpectedly while the app is still running.
@@ -397,6 +452,7 @@ class ControlPlaneClient:
         else:
             self._draining = True
             await self._drain_inbound_tasks(self._inbound_drain_seconds)
+            await self._send_goodbye("stopping")
             self._stop.set()
             if self._ws:
                 try:
@@ -427,9 +483,12 @@ class ControlPlaneClient:
         Two phases (R-N154 M2). First the asks already being handled get up to ``_inbound_drain_seconds`` to send
         their replies while every new ask is refused at once with ``STOPPING_ERROR``: a search past its checkpoint
         has written its receipt and spent its share's allowance, and an admitted answer has its id, so closing under
-        them lost the reply the node had already paid for. Then the socket closes and what is left is cancelled."""
+        them lost the reply the node had already paid for. Then the socket closes and what is left is cancelled.
+
+        Between the two, the goodbye (``_send_goodbye``): a node that stops on purpose says so before it closes."""
         self._draining = True
         await self._drain_inbound_tasks(self._inbound_drain_seconds)
+        await self._send_goodbye("stopping")
         self._stop.set()
         if self._ws:
             try:
@@ -437,6 +496,28 @@ class ControlPlaneClient:
             except Exception:
                 pass
         await self._cancel_inbound_tasks()
+
+    async def _send_goodbye(self, reason: str, *, expect_back_by: str | None = None) -> bool:
+        """Say ``engine_goodbye`` on the open socket just before a planned close, once per connection.
+
+        ``{"id", "type": "engine_goodbye", "payload": {"reason", "occurred_at", "expect_back_by"?}}``, ``reason`` one
+        of ``GOODBYE_REASONS``, and no ``status`` (see ``GOODBYE_SEND_SECONDS``). Never raises and never takes longer
+        than that bound: a goodbye that cannot be sent leaves the close to read as it always did, and the stop goes
+        on. True when it was sent."""
+        ws = self._ws
+        if not ws or self._goodbye_sent:
+            return False
+        self._goodbye_sent = True
+        payload: Dict[str, Any] = {"reason": reason, "occurred_at": utc_now_iso()}
+        if expect_back_by:
+            payload["expect_back_by"] = expect_back_by
+        try:
+            return await asyncio.wait_for(
+                self._send_ws_json(ws, {"id": str(uuid4()), "type": "engine_goodbye", "payload": payload}),
+                timeout=GOODBYE_SEND_SECONDS)
+        except Exception:  # noqa: BLE001 -- a goodbye never fails or holds a stop
+            logger.warning("engine_goodbye was not sent within %.0fs; closing without it", GOODBYE_SEND_SECONDS)
+            return False
 
     async def _drain_inbound_tasks(self, timeout_s: float) -> None:
         async with self._inbound_lock:
@@ -454,6 +535,25 @@ class ControlPlaneClient:
                 await task
 
     async def _run(self) -> None:
+        """The connection loop, and beside it idle sleep's check when ``TOPOS_IDLE_SLEEP_SECONDS`` is above 0 (off,
+        the default: no task is started and nothing here runs)."""
+        idle_check = asyncio.create_task(self._idle_check_loop()) if self._idle_timer is not None else None
+        try:
+            await self._connect_until_stopped()
+        finally:
+            if idle_check is not None:
+                idle_check.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await idle_check
+            # An accepted sleep finishes what it began (the close, the exit it asks for) before this loop goes.
+            sleeping = self._sleep_task
+            if sleeping is not None and not sleeping.done():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await sleeping
+        if self._loop is None:
+            self._fire_idle_exit()   # no client thread (the loop is the caller's): nothing closes after this
+
+    async def _connect_until_stopped(self) -> None:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         ssl_context = None
         if self.control_plane_url.startswith("wss://"):
@@ -485,6 +585,9 @@ class ControlPlaneClient:
                     ping_timeout=PING_TIMEOUT_SECONDS,
                 ) as ws:
                     self._ws = ws
+                    self._goodbye_sent = False
+                    self._reconnect_asked = False
+                    self._note_connected()
                     # OFF2N (R-OFF2 F3): the owner's away settings hold for one connection; the defaults until a push.
                     away_config.reset()
                     self._set_state("connected")
@@ -499,6 +602,7 @@ class ControlPlaneClient:
                     async for raw in ws:
                         if self._stop.is_set():
                             break
+                        self._clock_anchor = (self._wall_clock(), self._monotonic())   # alive now: see _note_connected
                         try:
                             data = json.loads(raw)
                         except Exception:
@@ -517,8 +621,17 @@ class ControlPlaneClient:
                 self._ready.clear()
                 if not self._stop.is_set() and self._state != "stopping":
                     self._last_disconnected_at = utc_now_iso()
+                timer = self._idle_timer
+                if timer is not None and timer.request_id is not None:
+                    # A sleep request's decision comes on the socket it went out on, or not at all: as `stay`.
+                    timer.stay(self._monotonic())
             if self._stop.is_set():
                 break
+            if self._asleep:
+                # Closed on purpose (an accepted idle sleep, a sleep notice): no backoff and no reconnect until
+                # something wakes this client, then at once.
+                await self._stay_asleep()
+                continue
             delay = self._backoff.next_delay()
             self._set_state("degraded" if is_fatal_connection_category(self._last_failure_category) else "backing_off")
             logger.warning(
@@ -531,8 +644,95 @@ class ControlPlaneClient:
                 delay,
                 self._last_failure_reason,
             )
-            await self._wait_for_stop_or_timeout(delay)
+            await self._wait_out_backoff(delay)
         self._set_state("idle")
+
+    def _note_connected(self) -> None:
+        """A connection just opened: how long was the machine suspended since this client last knew one alive?
+
+        The monotonic clock stands still while a machine is suspended and the wall clock does not, so the wall
+        clock's lead over it between two moments is the time suspended between them. ``WALL_CLOCK_JUMP_SECONDS`` or
+        more is kept for the first register or heartbeat on this connection (``_send_presence``): the control plane
+        then records the absence as a sleep, not as an outage. Nothing is kept for the first connection of a client.
+        A frame that was already waiting in the socket when the machine woke moves the anchor past the sleep, and
+        that sleep is then not reported; the absence reads as it does today."""
+        wall, mono = self._wall_clock(), self._monotonic()
+        anchor, self._clock_anchor = self._clock_anchor, (wall, mono)
+        if anchor is None:
+            return
+        jump = (wall - anchor[0]) - (mono - anchor[1])
+        if jump >= WALL_CLOCK_JUMP_SECONDS:
+            self._wall_clock_jump = round((self._wall_clock_jump or 0.0) + jump, 1)
+            logger.info("Control plane client: the machine was suspended for about %.0fs since the last live "
+                        "connection", jump)
+
+    async def _wait_out_backoff(self, delay: float) -> None:
+        """Wait ``delay`` seconds before the next connection attempt, in slices, and end the wait early when the
+        stop comes, when ``reconnect_now`` asks, or when the machine has just woken from sleep (the wall clock ran
+        ahead of the monotonic one across a slice): the network is back then, and the backoff was counted for an
+        outage that is over."""
+        deadline = self._monotonic() + delay
+        while not self._stop.is_set():
+            if self._reconnect_asked:
+                self._reconnect_asked = False
+                return
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                return
+            wall, mono = self._wall_clock(), self._monotonic()
+            await self._wait_for_stop_or_timeout(min(remaining, BACKOFF_SLICE_SECONDS))
+            suspended = (self._wall_clock() - wall) - (self._monotonic() - mono)
+            if suspended >= WALL_CLOCK_JUMP_SECONDS:
+                logger.info("Control plane reconnect: the machine was suspended for about %.0fs; connecting now, "
+                            "not after the rest of the backoff", suspended)
+                return
+
+    async def _stay_asleep(self) -> None:
+        """Wait out a sleep this client entered on purpose: until ``wake`` (a local request, local work, the wake
+        notice) or the stop. After the operating system's sleep notice also until the clocks say the machine slept
+        and woke, or ``SYSTEM_SLEEP_HOLD_SECONDS`` passed with no sleep at all."""
+        self._set_state("asleep")
+        while self._asleep and not self._stop.is_set():
+            wall, mono = self._wall_clock(), self._monotonic()
+            await self._wait_for_stop_or_timeout(BACKOFF_SLICE_SECONDS)
+            until = self._asleep_until
+            if not self._asleep or until is None:
+                continue
+            if (self._wall_clock() - wall) - (self._monotonic() - mono) >= WALL_CLOCK_JUMP_SECONDS:
+                self.wake("the machine woke")
+            elif self._monotonic() >= until:
+                self.wake("the machine did not sleep")
+
+    @property
+    def asleep(self) -> bool:
+        """Closed on purpose and staying closed until something wakes it (``wake``)."""
+        return self._asleep
+
+    def wake(self, reason: str = "local activity") -> bool:
+        """End a sleep this client is waiting out; it then connects at once. Any thread: it only sets flags, which
+        the client's loop reads within ``BACKOFF_SLICE_SECONDS``. True when the client was asleep."""
+        if not self._asleep or self._stop_requested:
+            return False
+        self._asleep = False
+        self._asleep_until = None
+        timer = self._idle_timer
+        if timer is not None:
+            timer.busy(self._monotonic())   # awake for a whole idle period before it may ask to sleep again
+        logger.info("Control plane client waking (%s); connecting", reason)
+        return True
+
+    def note_local_activity(self, what: str = "a local request") -> bool:
+        """Something happened on this machine that a node asleep by its own idle sleep wakes for (a local request,
+        local work). Any thread. It does not end a sleep notice's hold: the machine is going down, whatever is
+        still being asked of the node. True when it woke the client."""
+        if self._asleep_reason != "idle":
+            return False
+        return self.wake(what)
+
+    def reconnect_now(self, reason: str = "requested") -> None:
+        """Connect at once: ends a sleep being waited out, or the rest of a reconnect backoff. Any thread."""
+        if not self.wake(reason) and self._ws is None:
+            self._reconnect_asked = True
 
     def _record_failure(self, exc: BaseException) -> None:
         category, reason = classify_connection_error(exc)
@@ -558,6 +758,19 @@ class ControlPlaneClient:
 
     async def _schedule_inbound_message(self, ws, data: Dict[str, Any]) -> None:
         msg_type = str(data.get("type") or "")
+        if msg_type == "engine_sleep_decision":
+            # The control plane's answer to this client's own engine_sleep_request. Read here, as a ping is: it is
+            # never the request handler's, and it is never answered (a stop's refusal below included).
+            self._on_sleep_decision(data)
+            return
+        timer = self._idle_timer
+        if timer is not None and msg_type not in _FAST_INBOUND_MESSAGE_TYPES and msg_type != "ping":
+            # Idle sleep: a request somebody made is activity from the moment it arrives, however quickly it is
+            # served. The idle check only samples what is in flight every few seconds, and a search for someone the
+            # owner shares with is over in a fraction of one: sampled alone, a node in steady use by other people
+            # would read as idle and be let sleep under them. The fast lane is left out because it is mostly the
+            # control plane's own timer reads, sent whether or not anyone is using the node (topos/idle_sleep.py).
+            timer.busy(self._monotonic())
         if self._draining and msg_type not in _FAST_INBOUND_MESSAGE_TYPES and msg_type != "ping":
             # R-N154 M2: the node is stopping. Refuse at once, so the asker hears now rather than at a timeout.
             request_id = data.get("id")
@@ -609,8 +822,17 @@ class ControlPlaneClient:
                 task.add_done_callback(lambda _done: answer_gate.owner_frame_ended())
             self._inbound_tasks.add(task)
             task.add_done_callback(self._on_inbound_task_done)
+            if start_gate.pending():
+                # The start gate (topos/start_gate.py): a request somebody made holds background work back while
+                # it is in hand. The fast lane above never counts, as for idle sleep. One read once it has settled.
+                start_gate.request_began()
+                task.add_done_callback(lambda _done: start_gate.request_ended())
 
     def _on_inbound_task_done(self, task: asyncio.Task) -> None:
+        if task not in self._fast_inbound_tasks:
+            # The first request somebody made that this process finished handling (topos/start_report.py). Not the
+            # fast lane's: those are mostly the control plane's own timer reads.
+            start_report.mark("first_answer")
         self._inbound_tasks.discard(task)
         self._fast_inbound_tasks.discard(task)
 
@@ -711,7 +933,7 @@ class ControlPlaneClient:
                         return
                     message = self._presence_outbox.popleft()
                 try:
-                    success = await self._send_ws_json(self._ws, message)
+                    success = await self._send_presence(self._ws, message)
                 except BaseException:
                     await self._restore_unsent_presence(message)
                     raise
@@ -1026,10 +1248,242 @@ class ControlPlaneClient:
 
     async def _send_message_on_loop(self, message: Dict[str, Any]) -> None:
         if not self._ws:
+            if self._asleep and message.get("type") == "engine_heartbeat":
+                # Asleep on purpose. A heartbeat says how the node is at one moment, and none is owed for the time
+                # asleep: queued, they would fill the outbox and all go out, stale, at the wake.
+                return
             self._restart_if_task_stopped()
             await self._enqueue_presence_message(message)
             logger.warning("Queued presence message; control plane currently disconnected")
             return
-        sent = await self._send_ws_json(self._ws, message)
+        sent = await self._send_presence(self._ws, message)
         if not sent:
             await self._enqueue_presence_message(message)
+
+    async def _send_presence(self, ws, message: Dict[str, Any]) -> bool:
+        """One unsolicited message out. Two things ride on it (PRD_TOPOS_ASLEEP_STATE §4.1, §6):
+
+        - the first register or heartbeat on a connection made after the machine was suspended carries
+          ``payload.wall_clock_jump_seconds`` (``_note_connected``), once. The heartbeat too, because a process
+          sends ``engine_register`` once in its life and the control plane reads a second one as a restart;
+        - the first ``engine_register`` this process gets out is timed from the process's start, in the log."""
+        kind = message.get("type")
+        jump = self._wall_clock_jump
+        stamped = jump is not None and kind in _PRESENCE_TYPES and isinstance(message.get("payload"), dict)
+        if stamped:
+            message = {**message, "payload": {**message["payload"], "wall_clock_jump_seconds": jump}}
+        sent = await self._send_ws_json(ws, message)
+        if sent and stamped:
+            self._wall_clock_jump = None
+        if sent and kind == "engine_register" and not self._register_timed:
+            self._register_timed = True
+            logger.info("engine_register sent %.1fs after the process started",
+                        time.monotonic() - process_start.MONOTONIC)
+            start_report.mark("register")
+            start_gate.note_register()
+        return sent
+
+    # -- idle sleep (PRD_TOPOS_ASLEEP_STATE §4.3; what counts as idle: topos/idle_sleep.py) ------------------------
+
+    def _asks_in_flight(self) -> int:
+        """The control plane's requests waiting for or holding a handler slot. Not the fast lane's: those are
+        mostly its own timer reads (the routine scheduler, the open app's health probe), sent whether or not anyone
+        is using the node."""
+        return len(self._inbound_tasks) - len(self._fast_inbound_tasks)
+
+    def _read_local_work(self) -> "idle_sleep.LocalWork | None":
+        """What the node has in hand, or None when that cannot be read (which is never idle)."""
+        try:
+            return self.local_work()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("idle sleep: local work not read (%s)", type(exc).__name__)
+            return None
+
+    async def _idle_check_loop(self) -> None:
+        """Idle sleep's one task, on this client's loop, for as long as ``_run`` runs."""
+        while not self._stop.is_set():
+            await self._wait_for_stop_or_timeout(self._idle_check_seconds)
+            if self._stop.is_set():
+                return
+            try:
+                await self._idle_check()
+            except Exception as exc:  # noqa: BLE001 -- the next check tries again; never the connection's problem
+                logger.warning("idle sleep: a check failed (%s)", type(exc).__name__)
+
+    async def _idle_check(self) -> None:
+        """One look. Work in hand starts the idle clock again (and wakes a client asleep after a ``disconnect``);
+        with none for the whole setting, and nothing at all in flight at this moment, ask the control plane."""
+        timer = self._idle_timer
+        if timer is None:
+            return
+        now = self._monotonic()
+        work = self._read_local_work()
+        in_hand = work is None or work.in_hand or self._asks_in_flight() > 0
+        if self._asleep:
+            if in_hand:
+                self.note_local_activity("local work")
+            return
+        if timer.unanswered(now):
+            # A control plane from before the handshake drops the request without a word. Settled before anything
+            # else, work in hand or not: a decision that came much later would be for a moment long gone.
+            logger.info("idle sleep: no decision within %.0fs; staying awake", idle_sleep.DECISION_SECONDS)
+            timer.stay(now)
+            return
+        if in_hand:
+            timer.busy(now)
+            return
+        ws = self._ws
+        if ws is None or self._draining:
+            return
+        if not timer.due(now) or work.owner_idle_seconds < timer.seconds or self._inbound_tasks:
+            return
+        payload: Dict[str, Any] = {}
+        routine_due_at: str | None = None
+        try:
+            routine_due_at = await self.next_routine_due_at()
+            payload["next_routine_due_at"] = routine_due_at
+        except Exception as exc:  # noqa: BLE001 -- left out: the control plane reads that as unknown, and says stay
+            logger.info("idle sleep: the next routine's time was not read (%s); asking without it",
+                        type(exc).__name__)
+        # That read took a moment off this loop. Ask only if this is still the connection and still the moment;
+        # otherwise the next check decides.
+        now = self._monotonic()
+        work = self._read_local_work()
+        if (ws is not self._ws or self._draining or self._stop.is_set() or self._asleep or work is None
+                or work.in_hand or work.owner_idle_seconds < timer.seconds or self._inbound_tasks
+                or not timer.due(now)):
+            return
+        request_id = str(uuid4())
+        idle_for = round(timer.idle_for(now), 1)
+        payload = {"idle_seconds": idle_for, "jobs_running": int(work.jobs_running),
+                   "inflight": len(self._inbound_tasks), **payload}
+        # Noted before the send: the decision can be read while the send is still being written.
+        timer.asked(request_id, now, routine_due_at)
+        logger.info("idle sleep: nothing in hand for %.0fs; asking the control plane", idle_for)
+        if work.indexes_in_debt:
+            # A count only. Readiness goes on naming the shares, and the next start takes their builds up again.
+            logger.warning("idle sleep: asking with %d share index(es) still owed after %ds without a build",
+                           work.indexes_in_debt, work.owed_index_max_seconds)
+        if not await self._send_ws_json(ws, {"id": request_id, "type": "engine_sleep_request", "payload": payload}):
+            timer.stay(self._monotonic())
+
+    def _on_sleep_decision(self, data: Dict[str, Any]) -> None:
+        """``engine_sleep_decision``: ``{"id": <the request's id>, "payload": {"decision": "sleep" | "stay",
+        "retry_after_seconds", "why"}}``. One whose id is not the request waiting for its decision is ignored (a
+        late one, one for a request the socket's close already settled, anything unasked). Anything but ``sleep``
+        is ``stay``."""
+        timer = self._idle_timer
+        if timer is None or not timer.answers(data.get("id")):
+            logger.debug("engine_sleep_decision ignored: it answers no request of this client")
+            return
+        payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+        decision = str(payload.get("decision") or "").strip().lower()
+        if decision != "sleep":
+            wait = idle_sleep.retry_after(payload.get("retry_after_seconds"))
+            timer.stay(self._monotonic(), wait)
+            # NR181: a frame's text is never logged. `why` is, only when it is a plain code word.
+            logger.info("idle sleep: the control plane said stay (why=%s); not asking again for %ds",
+                        idle_sleep.reason_code(payload.get("why")), max(wait, timer.seconds))
+            return
+        self._sleep_task = asyncio.create_task(self._go_to_sleep(timer))
+
+    async def _go_to_sleep(self, timer: "idle_sleep.IdleTimer") -> None:
+        """The control plane said ``sleep``. Look once more, then leave as a graceful stop leaves: refuse new asks,
+        let the ones in hand reply, say ``engine_goodbye`` (``idle``), close with code 1000. Then the action.
+
+        The look is for real work only: a request that needs a handler slot, the owner's own request (in flight,
+        or made since the node asked), an answer job, a pipeline job. A timer read that came and went since the
+        request is not a reason to stay, and one in flight now is let finish by the drain."""
+        ws = self._ws
+        if ws is None or self._draining or self._stop.is_set() or self._asleep:
+            return
+        work = self._read_local_work()
+        # `idle_since` past the request: a request arrived, or work was seen in hand, after the node asked.
+        used_since_asking = timer.requested_at is not None and timer.idle_since > timer.requested_at
+        if (work is None or work.in_hand or work.owner_idle_seconds < timer.seconds or self._asks_in_flight() > 0
+                or used_since_asking):
+            logger.info("idle sleep: work arrived before the decision; staying awake")
+            timer.stay(self._monotonic())
+            return
+        self._draining = True
+        await self._drain_inbound_tasks(self._inbound_drain_seconds)
+        if self._stop.is_set() or self._stop_requested:
+            return   # a stop began meanwhile: the close and the goodbye are its own
+        if ws is not self._ws:
+            self._draining = False   # the connection dropped meanwhile: not asleep, and the loop reconnects
+            timer.stay(self._monotonic())
+            return
+        await self._send_goodbye("idle", expect_back_by=timer.routine_due_at)
+        leaving = self._idle_action == idle_sleep.EXIT
+        self._asleep, self._asleep_reason, self._asleep_until = True, "idle", None
+        if leaving:
+            # Nothing restarts or reconnects this client on the way down, and the stop that follows finds the
+            # goodbye said and the socket closed.
+            self._stop_requested = True
+            self._idle_exit_pending = True
+            self._stop.set()
+        with contextlib.suppress(Exception):
+            await ws.close(code=1000)
+        await self._cancel_inbound_tasks()
+        elapsed = self._monotonic() - timer.requested_at
+        if leaving:
+            logger.info("idle sleep: closed %.1fs after the sleep request; the node exits", elapsed)
+        else:
+            if not self._stop.is_set():
+                self._draining = False   # asks are served again from the wake on
+            logger.info("idle sleep: disconnected %.1fs after the sleep request; asleep until a local request or "
+                        "local work", elapsed)
+
+    def _fire_idle_exit(self) -> None:
+        """Once, after an idle sleep with the ``exit`` action closed the socket: ask for the node's own clean exit
+        (the app wires ``on_idle_exit`` to ``node_stop.request_exit``, the same stop a signal starts)."""
+        if not self._idle_exit_pending:
+            return
+        self._idle_exit_pending = False
+        ask = self.on_idle_exit
+        if ask is None:
+            logger.warning("idle sleep: nothing is wired to exit the process; it stays up, off the control plane")
+            return
+        try:
+            ask()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("idle sleep: the exit could not be asked for (%s)", type(exc).__name__)
+
+    # -- the operating system's sleep notice (PRD_TOPOS_ASLEEP_STATE §4.6) -----------------------------------------
+
+    async def note_system_sleep(self) -> bool:
+        """The machine is about to sleep: say ``engine_goodbye`` (``system_sleep``) and close, so the absence reads
+        as a sleep from its first second. Callable from the app's loop. True when the goodbye went out.
+
+        The socket then stays closed until the machine has slept and woken: reconnecting after the usual second of
+        backoff would land before the machine is actually suspended, and the control plane would see the node come
+        back and then fall silent. ``note_system_wake`` ends the hold; so do the clocks, and so does
+        ``SYSTEM_SLEEP_HOLD_SECONDS`` when the machine never slept (``_stay_asleep``). No drain: the machine is
+        going down, and what is in flight could not reply in time."""
+        return bool(await self._on_client_loop(self._close_for_system_sleep))
+
+    async def _close_for_system_sleep(self) -> bool:
+        ws = self._ws
+        if ws is None or self._draining or self._stop.is_set() or self._asleep:
+            return False
+        self._asleep, self._asleep_reason = True, "system_sleep"
+        self._asleep_until = self._monotonic() + SYSTEM_SLEEP_HOLD_SECONDS
+        sent = await self._send_goodbye("system_sleep")
+        with contextlib.suppress(Exception):
+            await ws.close(code=1000)
+        return sent
+
+    def note_system_wake(self) -> None:
+        """The machine woke: connect now, skipping what is left of a sleep notice's hold or of a backoff. Any
+        thread. A client asleep by its own idle sleep stays asleep: a local request or local work wakes that."""
+        if self._asleep and self._asleep_reason != "system_sleep":
+            return
+        self.reconnect_now("the machine woke")
+
+    async def _on_client_loop(self, call: Callable[[], Awaitable[Any]]) -> Any:
+        """Run ``call()`` on the loop the websocket lives on (``send_message`` has the reason), and wait for it."""
+        loop = self._loop
+        if loop is not None and self._thread is not None and self._thread.is_alive():
+            if loop is not asyncio.get_running_loop():
+                return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(call(), loop))
+        return await call()

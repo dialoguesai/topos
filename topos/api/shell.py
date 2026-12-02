@@ -183,6 +183,42 @@ async def shell_apply_update(request: Request) -> dict:
     return {"started": True}
 
 
+def _refuse_unless_local_shell(request: Request, what: str) -> None:
+    """The two sleep notices come from the shell app on this machine and from nothing else. A browser page can
+    reach 127.0.0.1 as well, and either notice would let any page the owner has open take the node off the control
+    plane, so a request that carries an ``Origin`` (every cross-site browser POST does; a native app sends none)
+    is refused too."""
+    if not _client_is_local(request) or request.headers.get("origin"):
+        raise HTTPException(status_code=403, detail=f"{what} can only be sent by the shell on this machine.")
+
+
+@router.post("/system-sleep")
+async def shell_system_sleep(request: Request) -> dict:
+    """The operating system is about to put this machine to sleep (PRD_TOPOS_ASLEEP_STATE §4.6). The node itself
+    cannot see that; the shell app can, and says so here. The control-plane client says goodbye and closes, so the
+    absence reads as a sleep from its first second, and stays closed until the machine has slept and woken
+    (``ControlPlaneClient.note_system_sleep``). Bounded: the machine does not wait for this."""
+    _refuse_unless_local_shell(request, "A sleep notice")
+    note = getattr(state.control_plane_client, "note_system_sleep", None)
+    sent = False
+    if note is not None:
+        try:
+            sent = bool(await asyncio.wait_for(note(), timeout=3.0))
+        except Exception:  # noqa: BLE001 -- the machine sleeps either way
+            sent = False
+    return {"goodbye_sent": sent}
+
+
+@router.post("/system-wake")
+async def shell_system_wake(request: Request) -> dict:
+    """The machine woke: the control-plane client connects now, skipping what is left of its hold or backoff."""
+    _refuse_unless_local_shell(request, "A wake notice")
+    note = getattr(state.control_plane_client, "note_system_wake", None)
+    if note is not None:
+        note()
+    return {"reconnecting": note is not None}
+
+
 @router.post("/update/check")
 async def shell_check_update(request: Request) -> dict:
     if not _client_is_local(request):

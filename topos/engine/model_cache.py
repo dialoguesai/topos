@@ -127,6 +127,10 @@ class ModelCache:
         # wedged — hung MPS load, 2026-08-07) loader starves every model user
         # in the process, not just this slot's.
         try:
+            # Torch's thread pools are bounded before any model loads (torch_runtime: the August deadlock). App
+            # startup does it too unless TOPOS_TORCH_AT_START leaves it to here; the call is idempotent, and a
+            # failure in it is torch_runtime's own to log, never a reason to refuse the load.
+            _bound_torch_threads()
             handle = loader()
         except BaseException:
             with self._load_done:
@@ -240,6 +244,15 @@ class ModelCache:
             pass
         logger.debug("Evicted model slot=%s model_id=%s", slot.value, entry.model_id)
         release_ml_memory()
+
+
+def _bound_torch_threads() -> None:
+    try:
+        from .torch_runtime import configure
+
+        configure()
+    except Exception:  # noqa: BLE001 -- tuning must never block a load
+        logger.debug("torch runtime configuration before a model load skipped", exc_info=True)
 
 
 def _settings_policy() -> Tuple[int, float, float]:
