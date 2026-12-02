@@ -164,6 +164,7 @@ SUPPORTED_MESSAGE_TYPES = [
     "migrate_browser_plugin_app_id",
     "model_catalog",
     "model_chat",
+    "moments_request",
     "ollama_install",
     "ollama_install_status",
     "ollama_list_models",
