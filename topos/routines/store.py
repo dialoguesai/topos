@@ -296,6 +296,44 @@ def list_due_scheduled_routines(conn, *, engine_id: str, now: Optional[datetime]
     return [_routine_row_to_api(dict(row)) for row in cur.fetchall()]
 
 
+def earliest_scheduled_run_at(conn) -> Optional[str]:
+    """The earliest ``next_run_at`` among this node's enabled, scheduled routines, as ISO-8601 UTC, or None when it
+    has none. The rows ``list_due_scheduled_routines`` would return once their time comes, for every engine id here.
+
+    For the idle-sleep request (``topos/idle_sleep.py``), which tells the control plane when this node next has
+    something to do. A read only: it does not open the schema first, because that is a write under the write gate,
+    and a node that has never stored a routine has no table, which reads as none. The times are compared as times,
+    not as text: a row written with another offset still sorts where it belongs. A value that is not a time is
+    skipped."""
+    import sqlite3
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT next_run_at FROM routines
+            WHERE deleted_at IS NULL
+              AND enabled = 1
+              AND trigger_type IN ('weekly', 'scheduled')
+              AND next_run_at IS NOT NULL
+            """
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+    earliest: Optional[datetime] = None
+    for row in rows:
+        try:
+            moment = datetime.fromisoformat(str(row[0]).strip())
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        if earliest is None or moment < earliest:
+            earliest = moment
+    return None if earliest is None else earliest.astimezone(timezone.utc).isoformat()
+
+
 def advance_next_run_at(conn, routine_id: str, *, next_run_at: str) -> None:
     ensure_routines_schema(conn)
     now = _now_iso()

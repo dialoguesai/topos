@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 import click
-import uvicorn
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -570,7 +569,8 @@ def _run_node(
         from topos import node_stop
 
         node_stop.enable_exit_deadline()
-        uvicorn.run(app, host=host, port=port, log_config=get_uvicorn_log_config(), **node_stop.uvicorn_options())
+        # uvicorn.run, through node_stop so an accepted idle sleep can ask this server to exit (node_stop.serve).
+        node_stop.serve(app, host=host, port=port, log_config=get_uvicorn_log_config(), **node_stop.uvicorn_options())
 
 
 #: How long the launchd foreground variant waits between looks at a node that

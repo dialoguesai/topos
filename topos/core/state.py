@@ -241,6 +241,9 @@ background_tasks: set[asyncio.Task] = set()
 #: cannot say "and it is gone", and the next app's startup migrates the same
 #: database, so only the join makes the handoff safe.
 upgrade_runner_thread: threading.Thread | None = None
+#: The database file this run's stop record sits beside (topos/stop_state.py), set at startup and taken at
+#: shutdown. None under an in-memory connection: there is then no file to record beside or to checkpoint.
+stop_record_database: Path | None = None
 upgrade_runner_stop: threading.Event | None = None
 
 #: What startup resolved as this node's database, and how. Set once, so the
@@ -441,6 +444,9 @@ def bind_active_database() -> None:
             binding.profile_id or "-",
             schema if schema is not None else "new",
         )
+        from .. import start_report
+
+        start_report.mark("database_open")
         if binding.source == SOURCE_ADOPTED:
             logger.info(
                 "Adopted the pre-profile database at %s into the active Topos; "
@@ -667,6 +673,9 @@ def _open_owner_db_connection(db_path: Path) -> Optional[sqlite3.Connection]:
             backfill_browser_visits_from_raw_retention(conn)
         except Exception as backfill_exc:  # noqa: BLE001
             logger.debug("browser_visits raw→flat backfill skipped: %s", backfill_exc)
+        from .. import start_report
+
+        start_report.mark("database_ready")   # the first connection, migrated: the mark keeps the first call only
         return conn
     except Exception as e:
         # Shape-migration failures must propagate (fail loud). Only soft-fail

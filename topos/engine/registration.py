@@ -213,6 +213,58 @@ def _with_readiness(payload: Dict[str, Any]) -> Dict[str, Any]:
     return payload
 
 
+def _pipeline_backlog(*, ingestion: bool) -> int:
+    """Pipeline jobs queued or running now, of the kinds that bring records in (``ingestion``) or of every other
+    kind. From the counts ``sharing_readiness`` holds in memory: each lane's own claim counts its queue, and each
+    job counts itself while it runs. Nothing is queried here."""
+    from ..permissions_v2.sharing_readiness import in_hand
+    from ..pipeline.job_runner import INGESTION_KINDS
+
+    queued, running, _pass, _owed = in_hand()
+    return sum(int(number) for counts in (queued, running) for kind, number in counts.items()
+               if (kind in INGESTION_KINDS) is ingestion)
+
+
+#: ``payload.backlog``: name -> how to count it. Each name is a count of work this node still has in hand, and the
+#: names never overlap, because the control plane adds the values up (with its own inbox count) into the one
+#: "catching up" number the owner's app shows (PRD_TOPOS_ASLEEP_STATE §4.7). Counts only: no kind, source or id.
+#: Not counted: share indexes that do not serve yet. The number is the owner's "catching up" on their own data;
+#: an index is about what others are answered, ``sharing_readiness.share_indexes`` already reports it beside this,
+#: and one whose build keeps failing stays unserved for hours (it is retried with a backoff of up to an hour).
+BACKLOG_SOURCES: Dict[str, Any] = {
+    "ingestion": lambda: _pipeline_backlog(ingestion=True),
+    "jobs": lambda: _pipeline_backlog(ingestion=False),
+}
+
+
+def backlog() -> Dict[str, int] | None:
+    """What both presence messages carry as ``backlog``. A count that cannot be read is left out, never guessed
+    and never a reason for the heartbeat to fail; None when none could be read (the key is then left out, so the
+    control plane can tell "not said" from zero)."""
+    counts: Dict[str, int] = {}
+    for name, read in BACKLOG_SOURCES.items():
+        try:
+            value = int(read())
+        except Exception as exc:  # noqa: BLE001 -- a count never fails a heartbeat
+            logger.debug("backlog %s not read: %s", name, type(exc).__name__)
+            continue
+        if value >= 0:
+            counts[name] = value
+    return counts or None
+
+
+def _with_presence(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields both presence messages share: readiness, the backlog, and when this process started (the same
+    value on every message of one process, so the control plane can tell a reconnect from a restart)."""
+    from .. import process_start
+
+    payload["process_started_at"] = process_start.ISO
+    counts = backlog()
+    if counts is not None:
+        payload["backlog"] = counts
+    return _with_readiness(payload)
+
+
 def _node_key_id() -> Any:
     """`permissions_v2_node_key_id` (A2A-1 §3.5): the key id of this node's sharing config, or None. A hint, read
     from disk on every beat; it takes no lock and loads no runtime."""
@@ -300,6 +352,10 @@ def build_engine_capabilities() -> Dict[str, Any]:
         # Kept questions, Wave 2: >= 1 sends `sharing_readiness` on the heartbeat and register and answers
         # `get_sharing_readiness` (whether this node has caught up, as counts; the control plane only, DR-37).
         "permissions_v2_sharing_readiness": _sharing_readiness_version(),
+        # Asleep state: >= 1 says this node sends `engine_goodbye` before a planned close (a graceful stop, an
+        # accepted idle sleep, a sleep notice from the operating system), so a socket of this node that closes
+        # with no goodbye did not close on purpose. The control plane keeps today's inference for any other node.
+        "presence_goodbye_v1": 1,
         "capability_tiers": capability_tiers,
         "signal_providers": [p for p in ("huggingface", "ollama") if p in providers],
         "signal_jobs_available": signal_jobs_available,
@@ -333,7 +389,7 @@ def build_engine_register_message() -> Dict[str, Any]:
     return {
         "id": str(uuid4()),
         "type": "engine_register",
-        "payload": _with_readiness({
+        "payload": _with_presence({
             "occurred_at": now,
             "status": "connected",
             "transport_mode": resolve_transport_mode(),
@@ -373,7 +429,7 @@ def build_engine_heartbeat_message() -> Dict[str, Any]:
     return {
         "id": str(uuid4()),
         "type": "engine_heartbeat",
-        "payload": _with_readiness({
+        "payload": _with_presence({
             "occurred_at": now,
             "status": "connected",
             "transport_mode": resolve_transport_mode(),
