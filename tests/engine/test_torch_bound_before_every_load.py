@@ -244,6 +244,9 @@ async def test_app_startup_bounds_torch_only_when_at_start_says_so(monkeypatch, 
     monkeypatch.delenv(torch_runtime.ENV_AT_START, raising=False)
     monkeypatch.setattr(idle_sleep, "seconds", lambda: idle_seconds)
     monkeypatch.setattr(torch_runtime, "configure", lambda: calls.append("configure"))
+    # Only startup's own call is counted here: a model a start-up task loads through the cache bounds torch as
+    # well (the test at the top of this file), and how many such loads a start makes is not this test's subject.
+    monkeypatch.setattr(model_cache, "_bound_torch_threads", lambda: None)
     monkeypatch.setattr(settings, "control_plane_url", "ws://example.test/ws/engine", raising=False)
     monkeypatch.setattr(settings, "topos_database_path", str(tmp_path / "engine.db"))
     monkeypatch.setattr(app_module, "ControlPlaneClient", Client, raising=True)

@@ -16,7 +16,9 @@ running is requeued. A clean stop adds two things, after the writers have stoppe
 
    **It is never an input to a decision.** The only reader is ``at_start`` below, for the report. A node behaves
    identically after a clean stop and after a kill; ``tests/topos/test_stop_state.py`` reads the package's source
-   to hold that.
+   to hold that. Because the report is its only reader, the record follows the report's switch: with
+   ``TOPOS_START_REPORT=off`` it is neither read nor written, so with that and ``TOPOS_STOP_CHECKPOINT`` both off
+   this module does nothing at all.
 
 The record holds a boolean, a time, the node's version and one of a few fixed words.
 """
@@ -44,6 +46,13 @@ REASONS = frozenset({"stopping", "idle_sleep", "signal", "app_shutdown", "system
 
 def checkpoint_enabled() -> bool:
     return os.environ.get(ENV, "").strip().lower() not in _OFF
+
+
+def record_enabled() -> bool:
+    """The record exists for the start report alone, so it is kept only while the report is on."""
+    from . import start_report
+
+    return start_report.enabled()
 
 
 def path_for(database) -> Path:
@@ -113,7 +122,7 @@ def at_start(database) -> str:
     returns the word it reported. With no database (None) nothing is read or written."""
     word = "unknown"
     try:
-        if database is None or not Path(database).parent.is_dir():
+        if database is None or not record_enabled() or not Path(database).parent.is_dir():
             return word
         word = last_stop(database)
         mark_running(database)
@@ -181,8 +190,9 @@ def at_clean_stop(reason: str, database) -> dict:
             outcome.update(checkpoint(database))
             logger.info("checkpoint at stop: truncated=%s busy=%s in %.2fs", outcome["truncated"], outcome["busy"],
                         outcome["seconds"])
-        mark_clean(database, reason=reason)
-        outcome["recorded"] = True
+        if record_enabled():
+            mark_clean(database, reason=reason)
+            outcome["recorded"] = True
     except Exception as exc:  # noqa: BLE001 -- class name only; a stop goes on whatever happens here
         logger.debug("clean stop not recorded (%s)", type(exc).__name__)
     return outcome

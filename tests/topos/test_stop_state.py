@@ -151,6 +151,27 @@ def test_off_the_stop_is_still_recorded_and_the_log_is_not_touched(tmp_path, mon
     assert stop_state.last_stop(database) == "clean"
 
 
+def test_with_the_start_report_off_no_record_is_read_or_written(tmp_path, monkeypatch):
+    """The report is the record's only reader, so the record follows the report's switch."""
+    monkeypatch.setenv(start_report.ENV, "off")
+    database = tmp_path / "node.db"
+    keeper = wal_database(database)
+    try:
+        assert stop_state.at_start(database) == "unknown"
+        assert not stop_state.path_for(database).exists()
+        outcome = stop_state.at_clean_stop("signal", database)
+        assert outcome["recorded"] is False and outcome["truncated"] is True   # the checkpoint has its own switch
+        assert not stop_state.path_for(database).exists()
+        monkeypatch.setenv(stop_state.ENV, "off")                              # both off: nothing at all
+        keeper.execute("INSERT INTO notes (body) VALUES ('z')")
+        keeper.commit()
+        before = wal_size(database)
+        assert stop_state.at_clean_stop("signal", database) == {"recorded": False}
+        assert wal_size(database) == before and not stop_state.path_for(database).exists()
+    finally:
+        keeper.close()
+
+
 # -- it decides nothing -------------------------------------------------------------------------------------------
 
 def test_only_the_apps_startup_and_shutdown_use_the_module_and_only_for_these_two_calls():

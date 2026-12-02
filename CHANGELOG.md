@@ -106,7 +106,8 @@ The machine-readable twin of each release is
   `stop-state.json` (`clean`, `at`, `reason`, `version`), is written `clean: false` at each start and
   `clean: true` at a clean stop, and the start report says `last_stop=clean|unclean|unknown`. Nothing else
   reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
-  source to hold that. Both act only on the database file the process has open, never on a default path.
+  source to hold that. The record follows the report's switch (`TOPOS_START_REPORT=off`: neither read nor
+  written). Both act only on the database file the process has open, never on a default path.
   Tests: `tests/topos/test_stop_state.py`.
 - **A pin on what every share index's basis binds.** `[P]` `tests/topos/test_index_basis_pin.py` fails when a
   change moves the index format, the member-vector rule, the review guard's version, a rubric's or the
