@@ -66,6 +66,17 @@ async def handle_moments_request(message):
             return fail(response.status_code, detail if isinstance(detail, str) else 'Moments could not accept this request.')
         if len(response.content) > 2_100_000:
             return fail(502, 'This Moments result is too large. Try a smaller selection.')
-        return {'id': message.get('id'), 'status': 'ok', 'payload': response.json()}
+        value = response.json()
+        for event in value.get('events', []):
+            result = event.get('result')
+            if isinstance(result, dict) and '_originals' in result:
+                from .common import run_db_read
+                from ...query.moments_originals import read_originals
+                references = result.pop('_originals')
+                result['evidence'] = await run_db_read(lambda conn: read_originals(conn, references))
+        # Never truncate an original to meet transport limits: report an explicit error instead.
+        if len(json.dumps(value).encode()) > 2_100_000:
+            return fail(413, 'This original is too large to open on the phone.')
+        return {'id': message.get('id'), 'status': 'ok', 'payload': value}
     except (httpx.HTTPError, ValueError):
         return fail(503, 'Moments is not responding on your Mac. Open Moments and try again.')

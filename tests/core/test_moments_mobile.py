@@ -68,3 +68,19 @@ async def test_nonprivate_or_missing_descriptor_refused(configured):
     assert (await invoke(body))['http_status'] == 503
     configured.unlink()
     assert (await invoke(body))['http_status'] == 503
+
+@pytest.mark.asyncio
+async def test_originals_resolved_only_inside_owner_bridge(configured):
+    original = 'A complete source record\n' * 80
+    def handler(request):
+        return httpx.Response(200, json={'done': True, 'cursor': 1, 'events': [{'result': {'candidate_id': 'c', '_originals': {'fact_ids': ['fact'], 'records': []}}}]})
+    async def read(run):
+        return [{'source': 'journal', 'content': original, 'complete': True}]
+    client = httpx.AsyncClient
+    with patch('topos.core.handlers.moments.httpx.AsyncClient', side_effect=lambda **kw: client(transport=httpx.MockTransport(handler), **kw)), patch('topos.core.handlers.common.run_db_read', side_effect=read):
+        result = await invoke({'operation': 'poll', 'engine_fingerprint': FP})
+        denied = await invoke({'operation': 'poll', 'engine_fingerprint': FP}, cls='owner_agent')
+    shown = result['payload']['events'][0]['result']
+    assert '_originals' not in shown
+    assert shown['evidence'][0]['content'] == original
+    assert denied['http_status'] == 403
