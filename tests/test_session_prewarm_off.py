@@ -130,10 +130,20 @@ async def test_the_same_app_start_begins_the_warm_up_when_the_setting_is_on(
     """The control for the test above: with the setting on, the same recorders see the warm-up.
 
     Without it a renamed task or a moved call would leave that test passing while it watched nothing.
+
+    The setting is the only thing this test turns, so a start's two other reasons to begin no warm-up
+    are held off: a node that sleeps when idle starts none (``prewarm.at_startup``), and under the
+    start gate the task waits for a first request that never comes here.
     """
     from topos import app as app_module
+    from topos.config.settings import settings as at_startups_settings  # the import at_startup() makes
 
-    monkeypatch.setattr(app_module.settings, "sanitization_prewarm_on_startup", True)
+    # The app reads the settings it imported; at_startup() imports them again at each call. One object
+    # in a clean session, two after a test re-imports the settings and nothing puts them back.
+    for settings in {id(s): s for s in (app_module.settings, at_startups_settings)}.values():
+        monkeypatch.setattr(settings, "sanitization_prewarm_on_startup", True)
+        monkeypatch.setattr(settings, "topos_idle_sleep_seconds", 0)
+    monkeypatch.delenv("TOPOS_START_GATE", raising=False)
     spawned, called = await _start_the_app(monkeypatch, tmp_path, wait_s=10.0)
     assert TASK_NAME in spawned, spawned
     assert called, "the warm-up task was spawned but never reached prewarm_sanitization_models"

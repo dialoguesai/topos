@@ -20,9 +20,10 @@ The machine-readable twin of each release is
   start through a helper that re-imports the settings built a new object after the variable was set and was not
   affected, which is why it was 20 starts and not all of them. With an empty model cache the first of those calls
   goes to the Hub for the weights (read from `hub_pipeline.load_pipeline`, not observed), which is what the variable
-  was added to stop. The line now sits above every topos import. No test needed the warm-up: the 9 files, and the 2
-  that run the filter during ingestion, pass with it off (105 tests). `TOPOS_CLUSTER_LLM_LABELS`, also set below the
-  imports, is read from the environment at every call and was never affected. Test:
+  was added to stop. The line now sits above every topos import. No test needed the warm-up: the same three
+  directories pass with it off, test for test (4,613 passed and the same 2 skipped on both orders, with no warm-up
+  call and `_state` still `idle` at the end; both runs on the tree before 1.5.62). `TOPOS_CLUSTER_LLM_LABELS`, also
+  set below the imports, is read from the environment at every call and was never affected. Test:
   `tests/test_session_prewarm_off.py` (two of its three tests fail on the old order; the third is their control).
   Test bootstrap only: no product code changed.
 
