@@ -4,8 +4,9 @@ import json
 import os
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from topos.config.local_model_builds import tag_for_this_machine
@@ -118,6 +119,7 @@ class Settings(BaseSettings):
     )
     topos_control_plane_url: Optional[str] = Field(DEFAULT_TOPOS_CONTROL_PLANE_URL)
     control_plane_verify_ssl: bool = Field(True)
+    control_plane_ca_file: Optional[str] = Field(None)
     hosted_pool_lease_enabled: bool = Field(False)
     hosted_pool_allow_static_key_in_cloud: bool = Field(False)
     hosted_pool_enforce_lease_in_cloud: bool = Field(True)
@@ -244,6 +246,19 @@ class Settings(BaseSettings):
 
     topos_sync_url: str = Field("wss://cp.logu3s.com/ws/sync")
     enable_sync: bool = Field(True)
+
+    @field_validator("topos_control_plane_url", "topos_sync_url")
+    @classmethod
+    def _require_protected_remote_transport(cls, value: str | None) -> str | None:
+        if not value:
+            return value
+        endpoint = urlsplit(value)
+        if endpoint.scheme in {"http", "ws"}:
+            from topos.core.relay_transport import is_loopback_host
+
+            if not endpoint.hostname or not is_loopback_host(endpoint.hostname):
+                raise ValueError("Remote control-plane and sync endpoints require TLS")
+        return value
 
     # P1.5 (PLAN_PROVENANCE_SPLIT): exposure-profile visibility. When True
     # (default), exposure-ledger stats ("you've been reading a lot about X") and

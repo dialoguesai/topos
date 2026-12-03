@@ -5,15 +5,12 @@ import contextlib
 from collections import deque
 import json
 import logging
-import ssl
 import threading
 import time
 import weakref
 from typing import Any, Awaitable, Callable, Dict
 from uuid import uuid4
 
-import certifi
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from . import idle_sleep, process_start, start_gate, start_report
@@ -29,6 +26,7 @@ from .core.connection_resilience import (
     is_fatal_connection_category,
     utc_now_iso,
 )
+from .core.relay_transport import RelayConnect as connect, relay_connection_options
 
 logger = logging.getLogger("topos.control_plane_client")
 
@@ -555,20 +553,19 @@ class ControlPlaneClient:
 
     async def _connect_until_stopped(self) -> None:
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        ssl_context = None
-        if self.control_plane_url.startswith("wss://"):
-            ssl_context = ssl.create_default_context(cafile=certifi.where())
-            if not self.verify_ssl:
-                ssl_context.check_hostname = False
-                ssl_context.verify_mode = ssl.CERT_NONE
+        if not self.verify_ssl:
+            logger.warning("CONTROL_PLANE_VERIFY_SSL=false is ignored for TLS relay connections")
+        options = None
         while not self._stop.is_set():
             self._set_state("connecting")
             self._attempt += 1
             try:
+                if options is None:
+                    options = relay_connection_options(self.control_plane_url, ca_file=settings.control_plane_ca_file)
                 async with connect(
                     self.control_plane_url,
                     additional_headers=headers,
-                    ssl=ssl_context,
+                    **options,
                     # A real pong deadline, restored once the client got its own
                     # thread and loop. It was disabled because handlers ran here
                     # and could block long enough to miss pongs — that reason is

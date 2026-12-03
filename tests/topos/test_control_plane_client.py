@@ -99,7 +99,7 @@ async def test_control_plane_client_queues_presence_until_connected(monkeypatch)
         return None
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -126,7 +126,7 @@ async def test_wait_for_stop_or_timeout_does_not_propagate_timeout():
         return None
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -183,7 +183,7 @@ async def test_reconnect_loop_survives_backoff_timeout(monkeypatch):
         return None
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -225,7 +225,7 @@ async def test_send_message_restarts_background_task_if_stopped(monkeypatch):
         return None
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -264,7 +264,7 @@ async def test_control_plane_client_sends_busy_error_when_saturated(monkeypatch)
         return {"id": message["id"], "status": "ok"}
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -301,7 +301,7 @@ async def test_control_plane_client_fast_lane_bypasses_saturation_gate(monkeypat
         return {"id": message["id"], "status": "ok", "payload": {"runs": []}}
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -332,7 +332,7 @@ async def test_control_plane_client_replies_pong_to_ping_without_handler():
         return None
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handler,
         verify_ssl=False,
@@ -355,7 +355,7 @@ async def test_control_plane_client_replies_pong_to_ping_without_handler():
 ])
 async def test_retired_read_messages_never_reach_an_adapter(message_type):
     ws = FakeWebSocket([])
-    client = ControlPlaneClient(control_plane_url="ws://example/ws/engine", api_key="test-key",
+    client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="test-key",
                                 handler=handle_control_plane_request, verify_ssl=False)
     await client._handle_message(ws, {"id": "retired-1", "type": message_type, "payload": {}})
     assert len(ws.sent) == 1
@@ -987,7 +987,7 @@ async def test_fast_lane_is_bounded_and_health_stays_responsive():
         await gate.wait()
         return {"id": message["id"], "status": "ok"}
 
-    client = ControlPlaneClient(control_plane_url="ws://example/ws/engine",
+    client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine",
                                 api_key="test", handler=handler, verify_ssl=False)
     client._fast_inbound_max_pending = 1
     await client._schedule_inbound_message(ws, {"id": "first", "type": "list_routine_runs"})
@@ -1014,7 +1014,7 @@ async def test_fresh_health_reports_write_capacity():
     async def handler(message):
         return {"id": message["id"], "status": "ok", "payload": {"ok": True, "db_ok": True}}
 
-    client = ControlPlaneClient(control_plane_url="ws://example/ws/engine",
+    client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine",
                                 api_key="test", handler=handler, verify_ssl=False)
     await client._handle_message(ws, {"id": "ready", "type": "healthcheck"})
     assert json.loads(ws.sent[-1])["payload"]["accepting_writes"] is True
