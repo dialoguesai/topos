@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.64] — 2026-12-03
+
 ### Added
 - **Proof that a row is the owner's own now comes with every source, by default (DR-81).** `[P]` Sharing releases
   only what the owner wrote, so each row must prove where it came from before the review model reads it. That proof
