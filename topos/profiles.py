@@ -38,6 +38,7 @@ from typing import Optional
 logger = logging.getLogger("topos.profiles")
 
 from .defaults import DEFAULT_NODE_PORT
+from .ingestion.inbox_crypto import INBOX_RECIPIENT_KEY_FILE
 from .storage.db.paths import (  # one spelling of the layout, shared with the resolver
     ACTIVE_MARKER_FILENAME,
     DATABASE_FILENAME,
@@ -54,6 +55,7 @@ REBUILD_LOCK_FILENAME = f"{DATABASE_FILENAME}.rebuild.lock"
 # backups, old logs, scratch files — and is documented as machine-level.
 MOVE_ALLOWLIST: tuple[str, ...] = (
     ".env",
+    INBOX_RECIPIENT_KEY_FILE,
     "database.db",
     "database.db-wal",
     "database.db-shm",

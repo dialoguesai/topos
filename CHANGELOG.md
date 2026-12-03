@@ -10,9 +10,11 @@ The machine-readable twin of each release is
 ## [Unreleased]
 
 ### Added
+- `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
 - `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
 
 ### Fixed
+- `[P]` Engine and sync relays verify certificates and hostnames, restrict cleartext connections to loopback, and keep relay credentials on the original origin.
 - **A test session really runs with the privacy-filter warm-up off.** `[O]` `tests/conftest.py` set
   `SANITIZATION_PREWARM_ON_STARTUP=false` below its own `import topos.core.handlers`. That import builds the settings
   singleton, and settings read the environment once, so the session's settings kept the default (on). It had been so
