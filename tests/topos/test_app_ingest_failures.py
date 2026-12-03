@@ -226,4 +226,5 @@ async def test_app_ingest_fails_when_source_not_installed() -> None:
     )
 
     assert result["status"] == "error"
-    assert "not installed" in result.get("error", "").lower()
+    assert result["error_code"] == "source_not_installed"  # what the control plane raises a setup request on
+    assert "is not installed on this engine" in result.get("error", "")  # and what an older one matches

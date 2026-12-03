@@ -127,10 +127,13 @@ async def handle_app_ingest(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
         if source_id != _LEGACY_CHAT_SOURCE_ID:
             source_def = REGISTRY.get(source_id)
             if not source_def:
+                # Its own code: the control plane reads it to ask the owner to install the source (a setup
+                # request) instead of only failing the app. The sentence is unchanged: a control plane older than
+                # the code matches on it.
                 return {
                     "id": req_id,
                     "status": "error",
-                    "error_code": "engine_error",
+                    "error_code": "source_not_installed",
                     "error": (
                         f"Source '{source_id}' is not installed on this engine. "
                         "Install the source before ingesting."
