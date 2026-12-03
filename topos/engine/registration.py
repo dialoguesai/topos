@@ -386,19 +386,27 @@ def resolve_transport_mode() -> str:
 
 def build_engine_register_message() -> Dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "occurred_at": now,
+        "status": "connected",
+        "transport_mode": resolve_transport_mode(),
+        "capabilities": build_engine_capabilities(),
+        "metadata": {
+            "engine_mode": settings.engine_mode,
+            "enable_llm": settings.enable_llm,
+        },
+    }
+    if settings.topos_database_mode in {"local", "sqlite"} and not settings.hosted_pool_lease_enabled:
+        from ..ingestion.inbox_crypto import provision_inbox_recipient_public_key
+
+        try:
+            payload["offline_inbox_recipient_pubkey"] = provision_inbox_recipient_public_key()
+        except (OSError, ValueError):
+            logger.warning("Offline Inbox recipient key could not be provisioned from the active node profile")
     return {
         "id": str(uuid4()),
         "type": "engine_register",
-        "payload": _with_presence({
-            "occurred_at": now,
-            "status": "connected",
-            "transport_mode": resolve_transport_mode(),
-            "capabilities": build_engine_capabilities(),
-            "metadata": {
-                "engine_mode": settings.engine_mode,
-                "enable_llm": settings.enable_llm,
-            },
-        }),
+        "payload": _with_presence(payload),
     }
 
 
