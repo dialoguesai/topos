@@ -9,10 +9,7 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
-## [1.5.63] — 2026-12-03
-
 ### Added
-- `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
 - **Proof that a row is the owner's own now comes with every source, by default (DR-81).** `[P]` Sharing releases
   only what the owner wrote, so each row must prove where it came from before the review model reads it. That proof
   was a separate owner step per source (a receipt naming one app id, a standing statement, a signed export), and
@@ -50,7 +47,12 @@ The machine-readable twin of each release is
     first-party pairs, the capture list's pairs and the owner's "not mine" answers while the default is on, so an
     upgrade starts one full assessment pass instead of waiting for the nightly one (02:00–06:00 local). With the
     default off the digest keeps its bytes.
-  - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.62.
+  - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.63 and earlier.
+
+## [1.5.63] — 2026-12-03
+
+### Added
+- `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
 - `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
 
 ### Fixed
