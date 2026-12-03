@@ -70,7 +70,7 @@ class Node:
         monkeypatch.setattr(search_transport, "dispatch_message_search", door)
         monkeypatch.setattr(search_transport, "dispatch_message_search_batch", door)
         monkeypatch.setattr(answer_transport, "dispatch_answer", door)
-        self.client = ControlPlaneClient(control_plane_url="ws://example/ws/engine", api_key="an-invented-key",
+        self.client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="an-invented-key",
                                          handler=app_handler, verify_ssl=False)
         # The semaphore's path: the owner lane is on by default since Wave 2 of kept questions (OFF2N), and R3a with
         # the lane on is pinned in tests/topos/test_nr183_owner_lane.py.

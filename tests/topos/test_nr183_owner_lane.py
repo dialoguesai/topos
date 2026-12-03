@@ -382,7 +382,7 @@ class Node:
         monkeypatch.setattr(search_transport, "dispatch_message_search_batch", door)
         monkeypatch.setattr(answer_transport, "dispatch_answer", door)
         monkeypatch.setenv(LANE, "true" if lane else "false")   # on by default since Wave 2 (D-10): off is one line
-        self.client = ControlPlaneClient(control_plane_url="ws://example/ws/engine", api_key="an-invented-key",
+        self.client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="an-invented-key",
                                          handler=app_handler, verify_ssl=False)
         if lane:
             assert self.client._owner_lane is not None
@@ -660,7 +660,7 @@ def test_the_lane_is_on_by_default_and_off_is_one_environment_line(monkeypatch):
         return None
 
     def made():
-        return ControlPlaneClient("ws://example/ws/engine", "an-invented-key", handler, False)._owner_lane
+        return ControlPlaneClient("ws://127.0.0.1/ws/engine", "an-invented-key", handler, False)._owner_lane
     lane = made()
     assert (lane.limit, lane.reserved, lane.general, lane.shared_cap) == (16, 4, 12, 2)
     assert lane.types == switches.OWNER_LANE_TYPES.bound

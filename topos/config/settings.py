@@ -118,6 +118,7 @@ class Settings(BaseSettings):
     )
     topos_control_plane_url: Optional[str] = Field(DEFAULT_TOPOS_CONTROL_PLANE_URL)
     control_plane_verify_ssl: bool = Field(True)
+    control_plane_ca_file: Optional[str] = Field(None)
     hosted_pool_lease_enabled: bool = Field(False)
     hosted_pool_allow_static_key_in_cloud: bool = Field(False)
     hosted_pool_enforce_lease_in_cloud: bool = Field(True)
