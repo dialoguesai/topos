@@ -3,6 +3,7 @@ import ssl
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -11,7 +12,7 @@ from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
-from topos.config.settings import settings
+from topos.config.settings import Settings, settings
 from topos.control_plane_client import ControlPlaneClient
 from topos.sync.client import SyncClient
 
@@ -130,3 +131,12 @@ def test_cleartext_relay_is_only_available_on_loopback():
     assert relay_connection_options("ws://[::1]/", ca_file=None) == {"ssl": None, "proxy": None}
     with pytest.raises(ssl.SSLError, match="require wss"):
         relay_connection_options("ws://relay.example/", ca_file=None)
+
+
+@pytest.mark.parametrize("field", ["topos_control_plane_url", "topos_sync_url"])
+@pytest.mark.parametrize("scheme", ["http", "ws"])
+def test_node_refuses_cleartext_remote_configuration_before_startup(field, scheme):
+    with pytest.raises(ValidationError, match="endpoints require TLS"):
+        Settings(**{field: f"{scheme}://relay.example/"})
+    value = f"{scheme}://127.0.0.1/"
+    assert getattr(Settings(**{field: value}), field) == value

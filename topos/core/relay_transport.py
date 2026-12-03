@@ -10,6 +10,13 @@ from websockets.exceptions import SecurityError
 from websockets.uri import parse_uri
 
 
+def is_loopback_host(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
 def relay_connection_options(url: str, *, ca_file: str | None) -> dict[str, Any]:
     uri = parse_uri(url)
     if uri.secure:
@@ -18,11 +25,7 @@ def relay_connection_options(url: str, *, ca_file: str | None) -> dict[str, Any]
             context.load_verify_locations(cafile=ca_file)
         return {"ssl": context}
 
-    try:
-        loopback = ipaddress.ip_address(uri.host).is_loopback
-    except ValueError:
-        loopback = uri.host == "localhost"
-    if not loopback:
+    if not is_loopback_host(uri.host):
         raise ssl.SSLError("Remote TOPOS relay connections require wss://.")
     # Never send a local development connection through an environment proxy.
     return {"ssl": None, "proxy": None}
