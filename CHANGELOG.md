@@ -46,6 +46,10 @@ The machine-readable twin of each release is
   - *What it trusts that the old rule did not.* A transcript reader trusts its folder: a process running as the
     owner can put text there and it becomes a prompt of the owner's (the same process could already write the owner
     socket). The first-party pairs are a second copy of the control plane's list; nothing checks the two yet.
+  - *Rows already on the node are re-checked at once.* The catch-up's proof digest now holds the rule, the
+    first-party pairs, the capture list's pairs and the owner's "not mine" answers while the default is on, so an
+    upgrade starts one full assessment pass instead of waiting for the nightly one (02:00–06:00 local). With the
+    default off the digest keeps its bytes.
   - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.62.
 - `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
 

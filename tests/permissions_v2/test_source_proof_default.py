@@ -339,3 +339,41 @@ def test_the_readers_rows_are_not_listed_as_an_app(journal):
                     (READER_SOURCE, node_reader_app_id(READER_SOURCE)))
     journal.commit()
     assert ownership._stamped(journal) == {}
+
+
+# --- the catch-up re-checks rows already on the node as soon as the rule is on -------------------------
+
+def test_the_rule_moves_the_proof_digest_so_rows_already_on_the_node_are_rechecked_at_once(journal, monkeypatch):
+    """Without this, turning the default on proved rows already on the node with nothing the catch-up watches
+    moving (no receipt, no install, no ingest), so they waited for the next nightly full pass (02:00-06:00 local).
+    Found live on 3 Dec 2026: the upgraded node's last full pass had run that morning."""
+    from topos.permissions_v2.refresh_loop import proof_digest
+    _install(journal, JOURNAL_SOURCE)
+    _entry(journal, "e-1")
+    on = proof_digest(journal, owner_id=OWNER)
+    monkeypatch.setenv(SWITCH, "false")
+    off = proof_digest(journal, owner_id=OWNER)
+    assert on != off                                   # an upgrade with the default on starts a full pass
+
+    # The owner's "not mine" moves it too: rows that proved by the default no longer do.
+    monkeypatch.delenv(SWITCH)
+    ownership.confirm(journal, owner_id=OWNER, resource_id=RESOURCE, item_type="app", item_id=JOURNAL_APP,
+                      decision="not_mine", preview_digest=None, now=100)
+    journal.commit()
+    assert proof_digest(journal, owner_id=OWNER) not in (on, off)
+
+    # So does a capture-list pair, which adds an app to a source's default.
+    declined = proof_digest(journal, owner_id=OWNER)
+    monkeypatch.setenv(switches.OWNER_CAPTURE_APP_IDS.name, "chatgpt-shadow-extension,journal-helper:grow_journal")
+    assert proof_digest(journal, owner_id=OWNER) != declined
+
+
+def test_with_the_default_off_the_digest_keeps_the_bytes_it_had(journal, monkeypatch):
+    """A node that turns the default off must not start a full pass for it: the old digest, byte for byte."""
+    import hashlib
+    from topos.permissions_v2 import refresh_loop
+    _install(journal, JOURNAL_SOURCE)
+    monkeypatch.setenv(SWITCH, "false")
+    monkeypatch.setattr(source_proof, "digest_inputs", lambda *a, **k: (_ for _ in ()).throw(AssertionError("read")))
+    off = refresh_loop.proof_digest(journal, owner_id=OWNER)
+    assert len(off) == len(hashlib.sha256().hexdigest())

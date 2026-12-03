@@ -138,6 +138,22 @@ def declined_apps(conn, *, owner_id: str, table: str) -> frozenset:
         "AND decision='not_mine' AND app_id IS NOT NULL", (owner_id, table)))
 
 
+def digest_inputs(conn, *, owner_id: str) -> list:
+    """What proof by default rests on, for the catch-up's proof digest (``refresh_loop.proof_digest``).
+
+    The rule itself (so turning it on is a change that re-checks every row already on the node at once, instead of
+    at the next nightly pass), the first-party pairs, the capture list's ``app:source`` entries, and this owner's
+    "not mine" answers. The caller adds it only while the default is on, so a node with it off keeps its bytes.
+    """
+    entries = sorted(str(part).strip() for part in switches.entries(switches.OWNER_CAPTURE_APP_IDS) if ":" in str(part))
+    declined: list = []
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (DECISIONS,)).fetchone() is not None:
+        declined = [list(r) for r in conn.execute(
+            f"SELECT canonical_table, app_id FROM {DECISIONS} WHERE owner_id=? AND item_type='app' "
+            "AND decision='not_mine' AND app_id IS NOT NULL ORDER BY canonical_table, app_id", (owner_id,))]
+    return ["dr81/v1", sorted(list(pair) for pair in FIRST_PARTY_PAIRS), entries, declined]
+
+
 def reader_proven(conn, *, owner_id: str, row: dict) -> bool:
     """True for a row the node's own reader of this source wrote into the source's one live install.
 
