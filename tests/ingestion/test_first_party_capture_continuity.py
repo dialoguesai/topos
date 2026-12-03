@@ -70,6 +70,15 @@ def _defaults(monkeypatch):
 
 
 @pytest.fixture()
+def before_dr81(monkeypatch):
+    """The rule before DR-81 (3 Dec 2026), which ``SOURCE_PROOF_DEFAULT=false`` restores: an app counts only once
+    the owner has attested it. With the default on, a first-party app proves on its own source with no receipt
+    (the two tests after the grow tests, and tests/permissions_v2/test_source_proof_default.py)."""
+    from topos.permissions_v2 import switches
+    monkeypatch.setenv(switches.SOURCE_PROOF_DEFAULT.name, "false")
+
+
+@pytest.fixture()
 def grow_source():
     """A journal source shaped like the Grow app's install: the time-log parser and mapper, its own id."""
     from topos.sources.runtime_install import install_source_definition
@@ -142,7 +151,7 @@ def _eligible(db: sqlite3.Connection, table: str, source: str) -> int:
 
 @pytest.mark.asyncio
 async def test_the_plugins_visit_records_its_door_by_default_and_proves_once_the_plugin_is_attested(
-        conn, captured_jobs):
+        conn, captured_jobs, before_dr81):
     _install(conn, source=VISITS)
     assert (await _relay(_captured("req-v1", VISITS, _visit(1), app=PLUGIN)))["status"] == "ok"
     (row,) = _visits(conn)
@@ -166,7 +175,7 @@ async def test_the_plugins_visit_records_its_door_by_default_and_proves_once_the
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attested", ["browser-plugin", "some-other-app"])
 async def test_a_visit_proves_nothing_under_an_app_the_owner_attested_by_another_id(conn, captured_jobs,
-                                                                                       attested):
+                                                                                       attested, before_dr81):
     _install(conn, source=VISITS)
     _attest(conn, ACTIVITY, VISITS, attested)
     assert (await _relay(_captured("req-v", VISITS, _visit(), app=PLUGIN)))["status"] == "ok"
@@ -174,7 +183,7 @@ async def test_a_visit_proves_nothing_under_an_app_the_owner_attested_by_another
 
 
 @pytest.mark.asyncio
-async def test_an_app_attested_for_the_plugins_other_source_proves_no_visit(conn, captured_jobs):
+async def test_an_app_attested_for_the_plugins_other_source_proves_no_visit(conn, captured_jobs, before_dr81):
     _install(conn, source=VISITS)
     _install(conn, source="browser_events")
     _attest(conn, ACTIVITY, "browser_events", PLUGIN)
@@ -283,7 +292,7 @@ def _pre_stamp(db: sqlite3.Connection, entry_id: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_grow_push_proves_under_grow_app_and_never_under_the_provisional_id(conn, captured_jobs,
-                                                                                     grow_source):
+                                                                                     grow_source, before_dr81):
     """The owner's node on 1 Oct: one receipt over the older rows, made under a provisional app id."""
     _install(conn, source=GROW_SOURCE)
     _pre_stamp(conn, "old-1")
@@ -301,6 +310,37 @@ async def test_a_grow_push_proves_under_grow_app_and_never_under_the_provisional
     assert _grow_proven(conn, old) and _grow_proven(conn, new)
     assert (await _relay(_captured("req-g2", GROW_SOURCE, _entry(2), app=GROW_APP)))["status"] == "ok"
     assert all(_grow_proven(conn, r) for r in _grow_rows(conn)) and len(_grow_rows(conn)) == 3
+
+
+@pytest.mark.asyncio
+async def test_by_default_a_first_party_push_proves_at_its_door_with_no_owner_step(conn, captured_jobs, grow_source):
+    """DR-81: the node above, on the default. The Grow app's push and the plugin's visit prove when they land; the
+    receipt under the provisional id is not needed for them and still covers the older row."""
+    _install(conn, source=GROW_SOURCE)
+    _install(conn, source=VISITS)
+    _pre_stamp(conn, "old-1")
+    assert _attest(conn, JOURNAL, GROW_SOURCE, PROVISIONAL)["row_count"] == 1
+    assert (await _relay(_captured("req-g1", GROW_SOURCE, _entry(1), app=GROW_APP)))["status"] == "ok"
+    assert all(_grow_proven(conn, r) for r in _grow_rows(conn)) and len(_grow_rows(conn)) == 2
+    assert (await _relay(_captured("req-v1", VISITS, _visit(1), app=PLUGIN)))["status"] == "ok"
+    assert _proven_visits(conn) == {r["event_id"] for r in _visits(conn)} and len(_visits(conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_by_default_another_apps_push_and_a_withdrawn_app_still_prove_nothing(conn, captured_jobs):
+    """DR-81 pairs an app with its own source and never overrides the owner: an app that is not the source's own
+    proves nothing, and withdrawing a receipt from the plugin stops its visits, default or not."""
+    _install(conn, source=VISITS)
+    assert (await _relay(_captured("req-v1", VISITS, _visit(1), app="some-other-app")))["status"] == "ok"
+    assert _proven_visits(conn) == frozenset()
+    assert (await _relay(_captured("req-v2", VISITS, _visit(2), app=PLUGIN)))["status"] == "ok"
+    assert len(_proven_visits(conn)) == 1
+    receipt = _attest(conn, ACTIVITY, VISITS, PLUGIN)
+    cr.revoke(conn, owner_id=OWNER, receipt_id=receipt["receipt_id"])
+    conn.commit()
+    assert _proven_visits(conn) == frozenset()
+    _attest(conn, ACTIVITY, VISITS, PLUGIN)                   # a later "mine" counts again, as a receipt
+    assert len(_proven_visits(conn)) == 1
 
 
 @pytest.mark.asyncio

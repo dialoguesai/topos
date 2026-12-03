@@ -13,6 +13,40 @@ The machine-readable twin of each release is
 
 ### Added
 - `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
+- **Proof that a row is the owner's own now comes with every source, by default (DR-81).** `[P]` Sharing releases
+  only what the owner wrote, so each row must prove where it came from before the review model reads it. That proof
+  was a separate owner step per source (a receipt naming one app id, a standing statement, a signed export), and
+  nothing told the owner a step was missing. On one owner's node, read on 3 Dec 2026: the automatic review ran on
+  every ingest and withheld every new row at this gate from 5 Nov on (`assessed 0` each day); the only source that
+  had ever kept proving new rows was one capture app, and it stopped arriving on 4 Nov. A journaling app's 581
+  entries were stamped by their door but named an app id its month-old receipt did not; 7,994 owner prompts read by
+  the node's own coding-tool readers had no proof path at all; a share with a 30-day window was down to 24 items,
+  all from one evening, and would have been empty within a day. The owner's ruling: turning a source on is the
+  statement that the rows its own reader or app writes are theirs.
+  - *Every source declares a method* (`permissions_v2/source_proof.py`): `node_reader`, `capture_app`,
+    `owner_import`, `native_origin` or `no_family`, decided by how its bytes arrive and which family they land in.
+    `tests/permissions_v2/test_source_proof_default.py` fails on a bundled source with none, so a new source cannot
+    ship with no answer.
+  - *The node's own readers.* A user-role row of a coding-tool transcript source proves when the reader lane wrote
+    it into the dataset of the source's one live install. The reader now names itself on its rows
+    (`writer_app_id = topos-node-reader:<source>`, a name no relay stamp or pusher can carry); a row it wrote before
+    that carries no app and counts the same way, because no push or upload door accepts a `local_sync` source.
+  - *First-party capture apps.* A row stamped `owner_app` with the app's name, into the install's dataset, proves
+    when the app is paired with that source (`source_proof.FIRST_PARTY_PAIRS`, the control plane's
+    `OWNER_CAPTURE_APP_DEFAULT` pair for pair: the journaling app on its journal, the browser plugin on visits and
+    page events), with no receipt. The app's "What counts as yours" list shows these as yours. The owner's word
+    still wins: an app they called "not mine", or withdrew a receipt from, loses the default (and "not mine" is now
+    accepted for these apps); a later "mine" is a receipt and counts as before.
+  - *Unchanged.* An assistant's reply, a grantee's or third party's write, the owner's automation, an owner-socket
+    write to a pushed source, an unpaired app, a row in another dataset, and a source with no live install or two
+    all still prove nothing. Off-limits, sensitivity, copies, consent and each grant's own sources, domains and
+    window run where they ran. Person-to-person messages still need the link to the owner's own sent message
+    (iMessage: the standing statement over the Messages accounts), and rows written before the node recorded
+    writers still need the owner's receipt.
+  - *What it trusts that the old rule did not.* A transcript reader trusts its folder: a process running as the
+    owner can put text there and it becomes a prompt of the owner's (the same process could already write the owner
+    socket). The first-party pairs are a second copy of the control plane's list; nothing checks the two yet.
+  - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.62.
 - `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
 
 ### Fixed

@@ -665,7 +665,8 @@ def test_the_kept_state_is_the_file_the_key_the_token_the_closure_and_the_inputs
     token = arm.node.index._canonical_token()
     assert token[0] == "canonical" and type(token[1]) is int
     assert state == (si._file_state(arm.file), hashlib.sha256(key).hexdigest(), token, revision,
-                     (True, True, ir.rubric_revision(), ir._model_revision()))
+                     (True, True, ir.rubric_revision(), ir._model_revision(), True,
+                      hashlib.sha256(b"chatgpt-shadow-extension").hexdigest()))    # DR-81's two, the list as a digest
 
 
 # --- equivalence over a scripted sequence ------------------------------------------------------------------------
@@ -746,9 +747,10 @@ def test_a_switch_flipped_and_flipped_back_during_the_decision_is_not_kept(flag,
     assert decided[True] == decided[False]
 
 
-def test_the_decision_reads_exactly_the_two_interest_switches(flag, tmp_path, monkeypatch, computed):
+def test_the_decision_reads_exactly_the_switches_its_state_holds(flag, tmp_path, monkeypatch, computed):
     """What `_interest_inputs_held` relies on, read from a real decision: every switch the interest step reads is the
-    family's or the second-label switch, so a kept verdict is not refused for a switch the state does not hold."""
+    family's, the second-label switch, or (DR-81) one of the two a visit's proof of origin reads, so a kept verdict
+    is not refused for a switch the state does not hold."""
     arm = Arm(tmp_path, monkeypatch, on=True)
     seen = []
     real = SearchIndexService._interests_current
@@ -760,7 +762,8 @@ def test_the_decision_reads_exactly_the_two_interest_switches(flag, tmp_path, mo
         return verdict
     monkeypatch.setattr(SearchIndexService, "_interests_current", watched)
     assert arm.sweep() == 0 and list(arm.kept) == [arm.file.name]
-    assert seen and set().union(*seen) == {switches.INTEREST_SOURCES.name, switches.INTEREST_RELABEL.name}
+    assert seen and set().union(*seen) == {switches.INTEREST_SOURCES.name, switches.INTEREST_RELABEL.name,
+                                            switches.SOURCE_PROOF_DEFAULT.name, switches.OWNER_CAPTURE_APP_IDS.name}
 
 
 def test_a_switch_the_state_does_not_hold_read_during_the_decision_is_not_kept(flag, tmp_path, monkeypatch, computed):
