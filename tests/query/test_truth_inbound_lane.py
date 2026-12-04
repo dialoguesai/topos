@@ -142,6 +142,9 @@ IMESSAGE = SimpleNamespace(source_id="imessage", canonical_group_id="conversatio
     (SimpleNamespace(source_id="youtube_transcripts", canonical_group_id="transcripts"), "transcripts"),
     (SimpleNamespace(source_id="chatgpt_file_ingestion", canonical_group_id="ai_chat"), None),
     (SimpleNamespace(source_id="demo_messenger_file", canonical_group_id="conversations"), None),
+    # A connector-declared transcript source: an app's recordings, sent in VoxTerm's shape.
+    (SimpleNamespace(source_id="app_transcripts", canonical_group_id="conversations",
+                     parser_id="voxterm.transcript.v1"), "transcripts"),
 ])
 def test_which_batches_the_lane_watches(definition, expected):
     assert lane.truth_source_for_definition(definition) == expected
@@ -340,7 +343,7 @@ def test_the_stored_row_has_the_designs_columns_and_cited_refs_without_text(node
                         "category", "claim_text", "verdict", "reason", "cited_refs_json", "effort", "model",
                         "latency_ms", "created_at", "attempts", "read_timeout_s", "checked_at", "engine_version",
                         "engine_sha16", "contradicted", "reading_json", "polarity", "claim_key", "said_at",
-                        "group_override", "owner_labels_shown", "due_at"}
+                        "group_override", "owner_labels_shown", "due_at", "trusted"}
     assert row["reading_json"] is None and row["polarity"] is None and row["claim_key"] is None  # the stub gave no reading
     assert row["said_at"] and datetime.fromisoformat(row["said_at"]).utcoffset() is not None and row["group_override"] is None
     assert row["attempts"] == 1 and row["read_timeout_s"] == lane.LOCAL_READ_TIMEOUT_S and row["checked_at"] == row["created_at"]
@@ -766,6 +769,47 @@ def test_each_source_tells_the_reader_its_kind(node, monkeypatch):
                      "finished": "journal"}
 
 
+def _install(conn, source_id, *, parser_id="voxterm.transcript.v1", active=1):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS source_runtime_installs (install_id TEXT PRIMARY KEY, scope_key TEXT, source_id TEXT,"
+        " version_id TEXT, status TEXT, is_active INTEGER, source_definition_json TEXT, source_version_row_json TEXT,"
+        " failure_reason TEXT, created_at TEXT, updated_at TEXT)")
+    conn.execute(
+        "INSERT INTO source_runtime_installs (install_id, scope_key, source_id, version_id, status, is_active,"
+        " source_definition_json, source_version_row_json, failure_reason, created_at, updated_at)"
+        " VALUES (?, '{}', ?, 'v1', 'active', ?, ?, '{}', NULL, '2026-12-04', '2026-12-04')",
+        (f"install-{source_id}", source_id, active, json.dumps({"source_id": source_id, "parser_id": parser_id})))
+
+
+def test_an_installed_transcript_sources_owner_lines_are_checked_as_transcripts(node, monkeypatch):
+    """protects: an app's transcript (a connector-declared source on VoxTerm's parser) reaches the lane like
+    VoxTerm's own; before, only the literal ``voxterm_transcripts`` did, and the owner's recorded words were never
+    checked. Someone else's line in it, an inactive install and another parser's source stay out."""
+    monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", SHIPPED_OWNER_CLAIMS_ONLY)
+    _install(node.conn, "app_transcripts")
+    _install(node.conn, "old_transcripts", active=0)
+    _install(node.conn, "app_notes", parser_id="messenger.v1")
+    add_message(node.conn, "t-mine", "I told everyone the shed would be done by Friday.", source_id="app_transcripts",
+                from_self=True, conversation_id="rec-1")
+    add_message(node.conn, "t-theirs", "Robin said the shed roof was finished on Sunday.", source_id="app_transcripts",
+                conversation_id="rec-1")
+    add_message(node.conn, "t-old", "I sold the old shed last spring.", source_id="old_transcripts", from_self=True)
+    add_message(node.conn, "t-notes", "I painted the shed doors blue.", source_id="app_notes", from_self=True)
+    node.conn.commit()
+
+    assert lane.owed(node.conn, ["transcripts"], 10) == [["conversation_messages", "t-mine"]]
+    assert lane.owed(node.conn, ["imessage", "signal", "journal"], 10) == []
+    assert store.truth_source("conversation_messages", {"source_id": "app_transcripts"}, node.conn) == "transcripts"
+    assert store.truth_source("conversation_messages", {"source_id": "app_transcripts"}) is None  # no connection
+
+    turn_on(node.conn)
+    recorder = Recorder()
+    monkeypatch.setattr(lane, "_verify", recorder)
+    run_job({"records": [["conversation_messages", "t-mine"]]})
+    [request] = recorder.requests
+    assert (request.source_kind, request.speaker_is_owner) == ("transcript", True)
+
+
 # --- re-checks of unable rows -----------------------------------------------------------------------------------------
 def _engine():
     from topos.query import verify_v2
@@ -950,8 +994,9 @@ def test_a_table_the_1519_lane_created_gains_the_columns_and_its_timed_out_rows_
     job_id = lane.enqueue_truth_checks(node.conn)
     assert job_id
     columns = [r[1] for r in node.conn.execute("PRAGMA table_info(truth_checks)").fetchall()]
-    assert columns[-13:] == ["attempts", "read_timeout_s", "checked_at", "engine_version", "engine_sha16", "contradicted",
-                             "reading_json", "polarity", "claim_key", "said_at", "group_override", "owner_labels_shown", "due_at"]
+    assert columns[-14:] == ["attempts", "read_timeout_s", "checked_at", "engine_version", "engine_sha16", "contradicted",
+                             "reading_json", "polarity", "claim_key", "said_at", "group_override", "owner_labels_shown", "due_at",
+                             "trusted"]
     [row] = checks(node.conn)
     assert row["attempts"] == 1 and row["read_timeout_s"] is None and row["checked_at"] is None
     assert row["engine_version"] is None and row["engine_sha16"] is None  # 1.5.19's rows: unstamped
@@ -1264,3 +1309,49 @@ def test_plans_the_owner_answered_or_that_came_to_nothing_are_counted_so(node):
     assert sorted(cards.values()) == ["answered", "kept", "nothing_by_due"]
     [entry] = store.weekly_stats(node.conn, 1)["weeks"]
     assert entry["plans"] == {"waiting": 0, "kept": 1, "nothing_by_due": 1, "answered": 1} and entry["labelled"] == 1
+
+
+# --- TRUST_FIRST: a first claim is taken as true; a contradiction is reported ---------------------------------------------
+def _answer(verdict, *, claim="The owner finished the garden shed."):
+    reading = {"category": "did", "claims": [{"type": "did_or_made", "subject": "owner", "reported_speech": False,
+                                              "claim": claim, "names": ["shed"], "date_from": "", "date_to": "",
+                                              "as_written": "", "polarity": "affirms"}]}
+    return {**supported(claim=claim), "verdict": verdict, "reason": None, "reading": reading,
+            "evidence": [] if verdict == "no_evidence" else supported(claim=claim)["evidence"]}
+
+
+def test_the_owners_first_claim_is_taken_as_true_and_a_contradiction_is_not(node, monkeypatch):
+    """protects: "assume trust first, then report when things contradict" (owner, 4 Dec 2026). The owner's claim
+    nothing backs is stored ``trusted``; someone else's is not; a contradicted claim is reported, never trusted."""
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    add_message(node.conn, "m-theirs", "Robin finished the shed roof on Sunday.")
+    add_journal(node.conn, "j2", "I never finished the garden shed.")
+    node.conn.commit()
+    turn_on(node.conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({
+        "I finished building the garden shed this morning.": _answer("no_evidence"),
+        "Robin finished the shed roof on Sunday.": _answer("no_evidence", claim="Robin finished the shed roof."),
+        "I never finished the garden shed.": _answer("contradicted"),
+    }))
+    run_job({"records": [["journal_entries", "j1"], ["conversation_messages", "m-theirs"], ["journal_entries", "j2"]]})
+    rows = {row["record_id"]: row for row in checks(node.conn)}
+    assert (rows["j1"]["verdict"], rows["j1"]["trusted"]) == ("no_evidence", 1)
+    assert rows["m-theirs"]["trusted"] is None
+    assert (rows["j2"]["verdict"], rows["j2"]["contradicted"], rows["j2"]["trusted"]) == ("no_evidence", 1, None)
+
+
+def test_the_trusted_claim_is_offered_as_evidence_for_the_next_one(node, monkeypatch):
+    from topos.query import verify_v2 as v2
+
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    node.conn.commit()
+    turn_on(node.conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": _answer("no_evidence")}))
+    run_job({"records": [["journal_entries", "j1"]]})
+    [(check_id, text, *_)] = v2.owner_claims(node.conn)
+    assert text == "The owner finished the garden shed."
+    later = v2.Claim(kind="did_or_made", subject="owner", reported_speech=False, text="The owner finished the garden shed.",
+                     names=["shed"], date_from="", date_to="")
+    [evidence] = v2.owner_claim_evidence(v2.owner_claims(node.conn), later, datetime.now(timezone.utc) + timedelta(days=1),
+                                         source_ref="journal_entries:j2")
+    assert evidence["record_id"] == check_id and evidence["role"] == "authored"

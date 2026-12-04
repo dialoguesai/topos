@@ -134,6 +134,10 @@ def truth_source_for_definition(source_def: Any) -> Optional[str]:
         return source_id
     if source_id == "voxterm_transcripts":
         return "transcripts"
+    from ..query.truth_checks import TRANSCRIPT_PARSER_ID
+
+    if str(getattr(source_def, "parser_id", "") or "") == TRANSCRIPT_PARSER_ID:
+        return "transcripts"  # a connector-declared transcript source (an app's recordings)
     group = str(getattr(source_def, "canonical_group_id", "") or "")
     if group == "journal":
         return "journal"
@@ -148,13 +152,14 @@ def _cutoff(now: datetime, window_days: int = WINDOW_DAYS) -> str:
     return (now - timedelta(days=window_days)).date().isoformat()
 
 
-def _chosen(sources: List[str]) -> List[Tuple[str, str, str, str, tuple]]:
+def _chosen(sources: List[str], conn: Any = None) -> List[Tuple[str, str, str, str, tuple]]:
     """For each checked table the chosen sources reach: (table, id column, time column, extra filter on ``m``, its
-    parameters). The one place that says which rows of a table belong to the chosen sources."""
-    from ..query.truth_checks import CONVERSATION_SOURCE_IDS
+    parameters). The one place that says which rows of a table belong to the chosen sources. ``conn`` adds the
+    installed transcript sources to ``transcripts``."""
+    from ..query.truth_checks import conversation_source_ids
 
     out: List[Tuple[str, str, str, str, tuple]] = []
-    source_ids = [sid for name in sources for sid in CONVERSATION_SOURCE_IDS.get(name, ())]
+    source_ids = [sid for name in sources for sid in conversation_source_ids(name, conn)]
     if source_ids:
         out.append(("conversation_messages", "message_id", "event_at",
                     f" AND m.source_id IN ({','.join('?' for _ in source_ids)})", tuple(source_ids)))
@@ -176,7 +181,7 @@ def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] =
     cutoff = _cutoff(now or datetime.now(timezone.utc), window_days)
     checked = _present(conn, CHECKS_TABLE)
     found: List[Tuple[str, str, str]] = []
-    for table, id_column, time_column, extra, params in _chosen(sources):
+    for table, id_column, time_column, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         unchecked = (f" AND NOT EXISTS (SELECT 1 FROM {CHECKS_TABLE} t WHERE t.record_table='{table}' "
@@ -202,7 +207,7 @@ def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
     moment = now or datetime.now(timezone.utc)
     columns = state_columns(conn)
     found: List[Tuple[bool, str, str, str]] = []
-    for table, id_column, _, extra, params in _chosen(sources):
+    for table, id_column, _, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         rows = conn.execute(
@@ -396,7 +401,7 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
     answer's ``reading`` (what the reader made of the row), the row also carries it, the main claim's polarity and
     polarity-blind key, the record's own time (``said_at``) and how many owner labels the check was shown."""
     from ..query.truth_checks import VERDICTS
-    from ..query.verify_v2 import VERSION, due_at_for, engine_sha16, reading_key
+    from ..query.verify_v2 import TRUST_FIRST, VERSION, due_at_for, engine_sha16, reading_key
 
     verdict, reason = result.get("verdict"), result.get("reason")
     contradicted = verdict == "contradicted"  # stored as no_evidence + the flag (truth_checks._ADDED_COLUMNS)
@@ -433,6 +438,9 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
         "reading_json": json.dumps(reading) if reading else None, "polarity": polarity, "claim_key": claim_key,
         "said_at": said_at, "owner_labels_shown": int(shown or 0) if isinstance(retrieve, dict) else None,
         "due_at": due_at_for(reading, said_at) if reading else None,
+        # TRUST_FIRST: the owner's claim that nothing backed and nothing went against is taken as true.
+        "trusted": bool(TRUST_FIRST and record["owner"] and verdict == "no_evidence" and not contradicted
+                        and claim_key is not None),
     }
 
 
