@@ -756,25 +756,41 @@ def _interest_full_every() -> int:
 
 def _interest_inputs_held(inputs: tuple, reads: list) -> bool:
     """NR187 (WS0 review, finding 1): whether the inputs a decision is kept under are the ones it read. They are read
-    before the decision; the build reads the two switches again while it runs, so a switch flipped (and even flipped
+    before the decision; the build reads the switches again while it runs, so a switch flipped (and even flipped
     back) during the decision could leave a True kept under values it was not decided with. Kept only when every switch
-    read during the decision (`switches.observed`) is one of the two inputs, with the value the state holds, and the
-    inputs read again now are the state's. Any other switch read means an input the state does not cover: not kept."""
+    read during the decision (`switches.observed`) is one of the inputs, with the value the state holds, and the
+    inputs read again now are the state's. Any other switch read means an input the state does not cover: not kept.
+
+    The inputs' switches: the family's and the second-label switch, and since DR-81 the two a visit's proof of
+    origin reads (`capture_receipts.default_apps`: the default itself and the capture list)."""
     from . import switches
-    expected = {switches.INTEREST_SOURCES.name: inputs[0], switches.INTEREST_RELABEL.name: inputs[1]}
-    return (all(name in expected and bool(value) is expected[name] for name, value in reads)
-            and _interest_inputs() == inputs)
+    expected = {switches.INTEREST_SOURCES.name: inputs[0], switches.INTEREST_RELABEL.name: inputs[1],
+                switches.SOURCE_PROOF_DEFAULT.name: inputs[4], switches.OWNER_CAPTURE_APP_IDS.name: inputs[5]}
+
+    def held(name, value) -> bool:
+        if name not in expected:
+            return False
+        want = expected[name]
+        return bool(value) is want if isinstance(want, bool) else _entries_token(value) == want
+    return all(held(name, value) for name, value in reads) and _interest_inputs() == inputs
+
+
+def _entries_token(entries) -> str:
+    """A list switch's value as a change token (DR-19: the kept state holds no text but hex digests)."""
+    return hashlib.sha256("\n".join(str(entry) for entry in entries).encode("utf-8")).hexdigest()
 
 
 def _interest_inputs() -> tuple | None:
     """NR187: what an index's interest verdict reads besides the canonical database, the index file and its key: the
     interest family's switch, the second-label switch (`interest_family.build` reads a stored second label only while
     it is on), the label rubric revision (`interest_review.current` compares every assessment with it; the pinned
-    rubric file, hash-checked) and the pinned model revision. None when one cannot be read: None never matches."""
+    rubric file, hash-checked), the pinned model revision, and (DR-81) whether proof of origin is the default and
+    the capture list it reads. None when one cannot be read: None never matches."""
     try:
-        from . import interest_index, interest_relabel, interest_review
+        from . import interest_index, interest_relabel, interest_review, source_proof, switches
         return (interest_index.enabled(), interest_relabel.enabled(), interest_review.rubric_revision(),
-                interest_review._model_revision())
+                interest_review._model_revision(), source_proof.enabled(),
+                _entries_token(switches.entries(switches.OWNER_CAPTURE_APP_IDS)))
     except Exception:  # noqa: BLE001 -- unreadable: never matches, the verdict is computed in full
         return None
 

@@ -485,6 +485,12 @@ def proof_digest(conn, *, owner_id: str) -> str:
     # A finished NSFW tag sweep that cleared a flag on an existing row (disclosure.nsfw_tags): the row is eligible
     # with no assessment and nothing else about it moves, so without this no pass would ever reach it. A node
     # where no sweep has cleared a flag adds nothing, and its digest keeps the bytes it had.
+    # DR-81, proof by default: rows already on the node become provable with no receipt, no install and no ingest
+    # moving, so without this the rule waits for the next nightly full pass. Added only while it is on: a node with
+    # it off keeps the bytes it had.
+    from . import source_proof
+    if source_proof.enabled():
+        part("source_proof_default", source_proof.digest_inputs(conn, owner_id=owner_id))
     from topos.disclosure.nsfw_tags import tag_generation
     generation = tag_generation(conn)
     if generation is not None:

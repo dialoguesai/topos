@@ -23,6 +23,7 @@ from topos.permissions_v2 import (ai_chat_capture, entailment_grounding, inferre
                                   interest_index, interest_relabel, journal_goal_field, permitted_derivation,
                                   protection_doorbell, search_timing, search_transport,
                                   switches)
+from topos.permissions_v2 import source_proof
 from topos.permissions_v2 import runtime as runtime_module
 from topos.permissions_v2.canonical import PolicyError
 from topos.permissions_v2.evidence_families import enabled_tables, family
@@ -171,7 +172,10 @@ VDR70 = {**VOFF2, P + "INDEX_NARROW_INTERESTS": True}
 #: answer prompt shares its room for the items' text between them and cuts at a sentence end (+ 1). 66 + 3 = 69.
 V102 = {**VDR70, P + "SEARCH_PLURAL_FOLD": False, P + "SEARCH_REQUEST_WORDS": False,
         P + "ANSWER_SHARED_CONTEXT": False}
-TABLE = {**V166, **V102}
+#: DR-81 (3 Dec 2026): proof of origin comes with every source by default, on bound and unbound alike (+ 1).
+#: 69 + 1 = 70.
+VDR81 = {**V102, P + "SOURCE_PROOF_DEFAULT": True}
+TABLE = {**V166, **VDR81}
 
 
 @pytest.fixture(autouse=True)
@@ -302,6 +306,8 @@ def observe(name, monkeypatch, tmp_path):
         return search_timing.enabled()
     if name == "TOPOS_OWNER_CAPTURE_APP_IDS":
         return tuple(sorted(ai_chat_capture._od39_app_ids()))
+    if name == P + "SOURCE_PROOF_DEFAULT":
+        return source_proof.enabled()
     raise AssertionError(f"no observation for {name}")
 
 
@@ -309,8 +315,8 @@ def observe(name, monkeypatch, tmp_path):
 
 def test_the_table_holds_every_name_1_4_4_read_and_no_other():
     assert set(switches.BY_NAME) == set(TABLE)
-    assert len(switches.SWITCHES) == len(TABLE) == 69
-    assert sum(name.startswith(P) for name in switches.BY_NAME) == 68
+    assert len(switches.SWITCHES) == len(TABLE) == 70
+    assert sum(name.startswith(P) for name in switches.BY_NAME) == 69
     for item in switches.SWITCHES:
         assert item.purpose and item.kind in ("bool", "int", "choice", "path", "list"), item.name
 

@@ -1610,6 +1610,14 @@
       "notes": []
     },
     {
+      "version": "1.5.64",
+      "summary": "Release 1.5.64.",
+      "steps": [],
+      "notes": [
+        "Proof of origin comes with every source by default (DR-81, TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT, on). No migration and no upgrade step. Data impact: the catch-up's proof digest moves on the first start, so the node runs one full assessment pass at once instead of at night: at most 500 local-model calls per pass, continued every 5 minutes until the window is assessed, and each pass rebuilds the share indexes after it. Off restores the 1.5.63 rule and keeps the old digest."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
