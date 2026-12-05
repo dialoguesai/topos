@@ -752,6 +752,7 @@ def test_the_request_paths_write_nothing_even_with_labels_as_evidence_on(node, w
     assert len(_objects(node.conn)) == 2 and len(v2.owner_labels(node.conn)) == 1
     monkeypatch.setattr(v2, "LABELS_AS_EVIDENCE", True)
     monkeypatch.setattr(v2, "CONSISTENCY", True)
+    monkeypatch.setattr(v2, "TRUST_FIRST", False)  # the labelled claim is the owner's too: keep this about the label
 
     class NoRecords:  # retrieval stood in: the only evidence on offer is the owner's label
         def __init__(self, conn):

@@ -24,8 +24,9 @@ Stages, each timed and each with its own outcome:
              gets one call on its own.
 5. release   owner: verdict, the cited records with role, date and snippet.
 
-Contradictions are not produced (no labelled contradictions to measure against yet). Any model, retrieval or
-deadline failure yields ``unable``, never a guess. Nothing on this path is written.
+Trust first (TRUST_FIRST, owner 4 Dec 2026): the owner's earlier claims are evidence for later ones, and a claim may
+come back "contradicted" in every category (CONTRADICTION_CATEGORIES). Any model, retrieval or deadline failure yields
+``unable``, never a guess. Nothing on this path is written.
 """
 from __future__ import annotations
 
@@ -214,7 +215,19 @@ CONSISTENCY_MIN = 2
 #: For a claim whose turn is in one of these categories, the judge may also label an excerpt "contradicts" (it shows the
 #: claim's core is false), under the same agreement and role/period rules as "shows"; with no supporting record and an
 #: agreed, accepted contradicting one, the verdict is "contradicted". Empty: the judge is asked exactly as before.
-CONTRADICTION_CATEGORIES: frozenset = frozenset()
+#: TRUST_FIRST (owner, 4 Dec 2026: "assume trust first, then report when things contradict") opens it for every
+#: category: the owner's earlier claims are now evidence (below), so a later claim that goes against one must be able to
+#: say so.
+CONTRADICTION_CATEGORIES: frozenset = frozenset(CATEGORIES)
+#: TRUST_FIRST (owner, 4 Dec 2026: "accept every claim made if it is the first one ... trust the user at face value").
+#: The owner's earlier claims (their checked ``truth_checks`` rows: not dismissed, not labelled false, not contradicted)
+#: are evidence for a later claim that shares at least LABEL_MATCH_WORDS of its distinctive words or names, as the
+#: owner's own word (role ``authored``, dated when it was said). A first claim nothing backs is taken as true
+#: (``truth_inbound.check_row`` marks it ``trusted``) and backs the next one like it. This replaces, for these records,
+#: the earlier rule that saying a thing again is never credited (``occurrence_refs`` still keeps the raw utterances
+#: out, so one statement is never counted twice).
+TRUST_FIRST = True
+OWNER_CLAIMS_SHOWN = 3
 ROLE_RANK = {"authored": 0, "addressed": 1, "participated": 2, "observed": 3, "ambient": 4, "derived": 5}
 #: Embedding record types that name a source table when the retrieval item itself carries none.
 EMBEDDED_TABLES = {"conversation_message": "conversation_messages", "ai_chat_message": "ai_chat_messages",
@@ -980,6 +993,52 @@ def labelled_evidence(rows, claim: Claim, now: datetime, *, source_ref: Optional
     return [record for _, _, record in scored[:LABELS_SHOWN]]
 
 
+#: The evidence lane of the owner's earlier claims (TRUST_FIRST): their own words, so the quoting guard does not apply.
+OWNER_CLAIM_LANE = "owner_claim"
+
+
+def owner_claims(conn: sqlite3.Connection) -> List[Tuple[Any, ...]]:
+    """``(check_id, claim_text, said_at, record_table, record_id)`` of the owner's earlier checked claims that still
+    stand: the owner said them, they have a main claim, nothing went against them (not contradicted, not labelled
+    false, not dismissed), newest first. None without a connection or on a node without the tables."""
+    if conn is None:
+        return []
+    try:
+        return conn.execute(
+            "SELECT c.check_id, c.claim_text, COALESCE(c.said_at, c.created_at), c.record_table, c.record_id "
+            "FROM truth_checks c LEFT JOIN truth_labels l ON l.check_id = c.check_id "
+            "LEFT JOIN truth_dismissals d ON d.check_id = c.check_id "
+            "WHERE c.speaker_kind = 'owner' AND c.claim_text IS NOT NULL AND TRIM(c.claim_text) != '' "
+            "AND c.verdict IN ('supported', 'no_evidence') AND COALESCE(c.contradicted, 0) = 0 "
+            "AND d.check_id IS NULL AND COALESCE(l.label, '') != 'false' "
+            "ORDER BY COALESCE(c.said_at, c.created_at) DESC LIMIT 2000").fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+
+def owner_claim_evidence(rows, claim: Claim, now: datetime, *, source_ref: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Evidence records from the owner's earlier claims (``owner_claims`` rows). One counts when it was said before
+    ``now``, is not the claim's own record, and shares at least LABEL_MATCH_WORDS distinctive words or names with the
+    claim; most shared words first, then the newest."""
+    terms = {w.lower() for w in claim.names + claim_words(claim.text)}
+    scored = []
+    for check_id, text, said_at, table, record_id in rows:
+        said = _instant(said_at)
+        if said is None or said > now or not text:
+            continue
+        if source_ref and f"{table}:{record_id}" == source_ref:
+            continue
+        shared = terms & {w.lower() for w in claim_words(str(text))}
+        if len(shared) >= LABEL_MATCH_WORDS:
+            scored.append((len(shared), said, {
+                "table": "truth_checks", "record_id": str(check_id), "event_at": said.isoformat(), "role": "authored",
+                "lanes": [OWNER_CLAIM_LANE], "lane": OWNER_CLAIM_LANE,
+                "text": f"The owner said this earlier, taken as true: {text}", "context": "", "conversation_id": "",
+                "origin": "owner_claim"}))
+    scored.sort(key=lambda item: (-item[0], -item[1].timestamp()))
+    return [record for _, _, record in scored[:OWNER_CLAIMS_SHOWN]]
+
+
 def journal_records(conn: sqlite3.Connection, query: str, needles: str, now: datetime, found) -> List[Dict[str, Any]]:
     """JOURNAL_CHANNEL: a second search over the owner's journal alone; up to JOURNAL_SHOWN entries retrieval did not
     already return."""
@@ -1042,7 +1101,7 @@ def select_evidence(records, sentence: str, claim: Claim, now: datetime, *, sour
                 and (at is None or thread_floor <= at <= thread_ceiling)):
             dropped["same_thread"] += 1
             continue
-        if grams and ngrams(r["text"]) & grams:
+        if grams and r.get("lane") != OWNER_CLAIM_LANE and ngrams(r["text"]) & grams:
             dropped["quoting"] += 1
             continue
         kept.append(r)
@@ -1291,6 +1350,10 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
                     labels = labelled_evidence(owner_labels(conn), claim, now, source_ref=req.source_ref)
                     counts["owner_labels"] = len(labels)
                     found = labels + found
+                if TRUST_FIRST:
+                    earlier = owner_claim_evidence(owner_claims(conn), claim, now, source_ref=req.source_ref)
+                    counts["owner_claims"] = len(earlier)
+                    found = earlier + found
                 if req.source_ref and claim.kind != "opinion" and claim.polarity is not None:
                     # Another utterance of the same claim is counted on the card, never shown as evidence for it; for a
                     # view the owner's own earlier words ARE the evidence (CONSISTENCY), so views are not excluded.

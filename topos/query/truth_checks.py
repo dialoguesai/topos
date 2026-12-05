@@ -77,6 +77,10 @@ MAX_NOTE_CHARS = 1000
 #: conversation rows) and transcript segments that are someone's speech; an ``ambient`` segment (a YouTube caption,
 #: a room the owner only overheard) is nobody's statement to the owner and is not checked.
 CONVERSATION_SOURCE_IDS = {"imessage": ("imessage",), "signal": ("signal",), "transcripts": ("voxterm_transcripts",)}
+#: The parser every voice-transcript source shares: VoxTerm's own source and any connector-declared source that sends
+#: its shape (``ingestion/parsers/voxterm_parser.py``). An installed source with this parser is a ``transcripts``
+#: source too; before this, only the literal ``voxterm_transcripts`` was, and an app's transcript was never checked.
+TRANSCRIPT_PARSER_ID = "voxterm.transcript.v1"
 #: Checked table -> (id column, time column, conversation column or None).
 CHECKED_TABLES = {
     "conversation_messages": ("message_id", "event_at", "conversation_id"),
@@ -172,7 +176,9 @@ _DDL = (
 _ADDED_COLUMNS = (("attempts", "INTEGER NOT NULL DEFAULT 1"), ("read_timeout_s", "REAL"), ("checked_at", "TEXT"),
                   ("engine_version", "TEXT"), ("engine_sha16", "TEXT"), ("contradicted", "INTEGER"),
                   ("reading_json", "TEXT"), ("polarity", "INTEGER"), ("claim_key", "TEXT"), ("said_at", "TEXT"),
-                  ("group_override", "TEXT"), ("owner_labels_shown", "INTEGER"), ("due_at", "TEXT"))
+                  ("group_override", "TEXT"), ("owner_labels_shown", "INTEGER"), ("due_at", "TEXT"),
+                  # TRUST_FIRST (verify_v2): 1 = an owner claim nothing backed or went against, taken as true.
+                  ("trusted", "INTEGER"))
 WAITING = "waiting_until:"  # the reason prefix of a plan's placeholder row
 #: Added to ``truth_labels`` by step 1: whether the owner says the cited evidence shows the claim (1 / 0; NULL when not
 #: asked: the card was not "backed", or the owner did not answer).
@@ -312,15 +318,50 @@ def _contact_name(conn: sqlite3.Connection, sender_id: str, cache: Dict[str, Opt
     return cache[sender_id]
 
 
-def truth_source(table: str, row: Dict[str, Any]) -> Optional[str]:
-    """Which truth source a checked row belongs to, or None when the lane does not check it."""
+def installed_transcript_source_ids(conn: Optional[sqlite3.Connection]) -> Tuple[str, ...]:
+    """The installed, active sources whose definition names the transcript parser. Empty without a connection or the
+    installs table; never raises."""
+    if conn is None or not _present(conn, "source_runtime_installs"):
+        return ()
+    try:
+        rows = conn.execute(
+            "SELECT source_id, source_definition_json FROM source_runtime_installs"
+            " WHERE is_active = 1 AND status IN ('installed', 'active', 'ready')"
+        ).fetchall()
+    except sqlite3.Error:
+        return ()
+    found = set()
+    for source_id, definition in rows:
+        try:
+            payload = json.loads(definition) if isinstance(definition, str) else (definition or {})
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("parser_id") == TRANSCRIPT_PARSER_ID and source_id:
+            found.add(str(source_id))
+    return tuple(sorted(found))
+
+
+def conversation_source_ids(name: str, conn: Optional[sqlite3.Connection] = None) -> Tuple[str, ...]:
+    """The ``conversation_messages`` source ids a truth source covers, installed transcript sources included."""
+    ids = CONVERSATION_SOURCE_IDS.get(name, ())
+    if name == "transcripts":
+        ids = tuple(dict.fromkeys(ids + installed_transcript_source_ids(conn)))
+    return ids
+
+
+def truth_source(table: str, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Optional[str]:
+    """Which truth source a checked row belongs to, or None when the lane does not check it. Without ``conn`` an
+    installed transcript source is not recognised."""
     if table == "journal_entries":
         return "journal"
     if table == "transcript_segments":
         return "transcripts" if str(row.get("actor_role") or "ambient") != "ambient" else None
     if table == "conversation_messages":
         source_id = str(row.get("source_id") or "")
-        return next((name for name, ids in CONVERSATION_SOURCE_IDS.items() if source_id in ids), None)
+        found = next((name for name, ids in CONVERSATION_SOURCE_IDS.items() if source_id in ids), None)
+        if found is None and source_id and source_id in installed_transcript_source_ids(conn):
+            return "transcripts"
+        return found
     return None
 
 
@@ -334,7 +375,7 @@ def load_record(conn: sqlite3.Connection, table: str, record_id: str,
     row = _row(conn, table, id_column, record_id)
     if row is None:
         return None
-    source = truth_source(table, row)
+    source = truth_source(table, row, conn)
     if source is None:
         return None
     owner = _owner_row(table, row)
@@ -414,7 +455,7 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
     if found is None:
         return None
     column = next((c for c in _TEXT_COLUMNS if found.get(c)), None)
-    source = truth_source(table, found) or str(found.get("source_id") or "") or table
+    source = truth_source(table, found, conn) or str(found.get("source_id") or "") or table
     return {"text": str(found.get(column) or "") if column else "", "source": source}
 
 
@@ -439,14 +480,14 @@ def record_check(conn: sqlite3.Connection, check: Dict[str, Any]) -> Optional[st
             f"INSERT OR IGNORE INTO {CHECKS_TABLE} (check_id, record_table, record_id, conversation_id, source, "
             "speaker_kind, week, category, claim_text, verdict, reason, cited_refs_json, effort, model, latency_ms, "
             "created_at, attempts, read_timeout_s, checked_at, engine_version, engine_sha16, contradicted, "
-            "reading_json, polarity, claim_key, said_at, owner_labels_shown, due_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "reading_json, polarity, claim_key, said_at, owner_labels_shown, due_at, trusted) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (check_id, check["record_table"], check["record_id"], check.get("conversation_id"), check["source"],
              check["speaker_kind"], iso_week(created), check.get("category"), check.get("claim_text"),
              check["verdict"], check.get("reason"), json.dumps(check.get("cited_refs") or []), check.get("effort"),
              check.get("model"), check.get("latency_ms"), created.isoformat(), check.get("read_timeout_s"),
              created.isoformat(), check.get("engine_version"), check.get("engine_sha16"),
-             1 if check.get("contradicted") else None, *_reading_columns(check)),
+             1 if check.get("contradicted") else None, *_reading_columns(check), 1 if check.get("trusted") else None),
         )
         if cursor.rowcount:
             truth_audit.append(conn, check_id, "attempt", created.isoformat(), check=check)
@@ -554,12 +595,13 @@ def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Op
             "verdict=?, reason=?, cited_refs_json=?, effort=?, model=?, latency_ms=?, attempts=?, read_timeout_s=?, "
             "checked_at=?, engine_version=?, engine_sha16=?, contradicted=?, reading_json=COALESCE(?, reading_json), "
             "polarity=COALESCE(?, polarity), claim_key=COALESCE(?, claim_key), said_at=COALESCE(?, said_at), "
-            "owner_labels_shown=?, due_at=COALESCE(?, due_at) WHERE check_id=?",
+            "owner_labels_shown=?, due_at=COALESCE(?, due_at), trusted=? WHERE check_id=?",
             (check.get("conversation_id"), check["source"], check["speaker_kind"], check.get("category"),
              check.get("claim_text"), check["verdict"], check.get("reason"), json.dumps(check.get("cited_refs") or []),
              check.get("effort"), check.get("model"), check.get("latency_ms"), attempt, check.get("read_timeout_s"),
              now_utc().isoformat(), check.get("engine_version"), check.get("engine_sha16"),
-             1 if check.get("contradicted") else None, reading_json, polarity, claim_key, said_at, shown, due_at, found[0]),
+             1 if check.get("contradicted") else None, reading_json, polarity, claim_key, said_at, shown, due_at,
+             1 if check.get("trusted") else None, found[0]),
         )
         truth_audit.append(conn, str(found[0]), "attempt", now_utc().isoformat(), check=check)
         commit_connection(conn)
