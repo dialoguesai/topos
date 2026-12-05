@@ -10,6 +10,7 @@ import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import click
 import httpx
@@ -23,6 +24,17 @@ RETRY_COPY = "Could not confirm verification. Run `topos-node verify-device` aga
 
 def _hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _control_plane_url() -> str:
+    url = pair_cmd._cp_http_base()
+    address = urlsplit(url)
+    secure = address.scheme == "https" or (
+        address.scheme == "http" and address.hostname in {"localhost", "127.0.0.1", "::1"}
+    )
+    if not secure or not address.hostname or address.username is not None or address.query or address.fragment:
+        raise click.ClickException("Device verification needs an HTTPS control plane.")
+    return url
 
 
 @contextmanager
@@ -127,6 +139,7 @@ def verify_device_command(topos_id: str | None) -> None:
     env = _user_env_path()
     try:
         with _stage_lock(path):
+            control_plane = _control_plane_url()
             old = _read_env_file_key(env)
             if not old:
                 raise click.ClickException("This computer needs its existing Topos key saved before verification.")
@@ -140,9 +153,12 @@ def verify_device_command(topos_id: str | None) -> None:
                 record = pair_cmd.start_pairing(client_name="cli", mode="verify", topos_id=target, existing_key=old)
                 record["predecessor_digest"] = _hash(old)
                 record["env_path"] = str(env.resolve())
+                record["control_plane"] = control_plane
                 _write_stage(path, record)
             if record.get("env_path") != str(env.resolve()) or (topos_id and topos_id != record.get("topos_id")):
                 raise click.ClickException("This verification belongs to a different local profile. Select that profile first.")
+            if record.get("control_plane") != control_plane:
+                raise click.ClickException("Use the original control plane to resume this verification.")
             if _hash(old) != record.get("predecessor_digest") and old != record.get("pending_key"):
                 raise click.ClickException("The local credential changed. Resolve the active profile before resuming.")
             with pair_cmd._http_client() as http:

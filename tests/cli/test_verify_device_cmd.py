@@ -5,6 +5,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import pytest
 from click.testing import CliRunner
 
 from topos.cli import commands, pair_cmd, verify_device_cmd
@@ -74,7 +75,7 @@ def test_staged_candidate_cannot_overwrite_a_changed_profile(tmp_path, monkeypat
     stage = tmp_path / verify_device_cmd.STAGE_FILENAME
     verify_device_cmd._write_stage(stage, {
         "env_path": str(env.resolve()), "pending_key": NEW, "predecessor_digest": verify_device_cmd._hash(OLD),
-        "device_code": DEVICE, "topos_id": TOPOS,
+        "device_code": DEVICE, "topos_id": TOPOS, "control_plane": "https://fixture.invalid",
     })
     unrelated = "unrelated-" + "d" * 40
     commands._save_topos_key(unrelated, env_path=env)
@@ -89,7 +90,7 @@ def test_local_write_failure_preserves_settings_and_confirmed_successor(tmp_path
     stage = tmp_path / verify_device_cmd.STAGE_FILENAME
     verify_device_cmd._write_stage(stage, {
         "env_path": str(env.resolve()), "pending_key": NEW, "predecessor_digest": verify_device_cmd._hash(OLD),
-        "device_code": DEVICE, "topos_id": TOPOS,
+        "device_code": DEVICE, "topos_id": TOPOS, "control_plane": "https://fixture.invalid",
     })
     monkeypatch.setattr(pair_cmd, "_transport", httpx.MockTransport(lambda _: httpx.Response(204)))
     replace = commands.os.replace
@@ -109,3 +110,43 @@ def test_local_write_failure_preserves_settings_and_confirmed_successor(tmp_path
     assert resumed.exit_code == 0
     assert env.read_text() == f"TOPOS_KEY={NEW}\nTOPOS_LOG_LEVEL=INFO\n" and not stage.exists()
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+def test_shipped_command_reads_the_configured_control_plane_from_the_env_file(tmp_path, monkeypatch):
+    cp_http_base = pair_cmd._cp_http_base
+    env = setup_path(tmp_path, monkeypatch)
+    env.write_text(f"TOPOS_KEY={OLD}\nTOPOS_CONTROL_PLANE_URL=https://private-fixture.invalid\n")
+    monkeypatch.setattr(pair_cmd, "_cp_http_base", cp_http_base)
+    seen = []
+
+    def record(request):
+        seen.append(request.url.host)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(pair_cmd, "_transport", httpx.MockTransport(record))
+    invoked = CliRunner().invoke(commands.main, ["verify-device"], env={
+        "TOPOS_CONTROL_PLANE_URL": None, "TOPOS_KEY": None,
+    })
+    assert invoked.exit_code and "not enabled on this control plane" in invoked.output
+    assert seen == ["private-fixture.invalid"]
+
+
+def test_other_control_planes_cannot_receive_a_staged_candidate(tmp_path, monkeypatch):
+    env = setup_path(tmp_path, monkeypatch)
+    stage = tmp_path / verify_device_cmd.STAGE_FILENAME
+    verify_device_cmd._write_stage(stage, {
+        "env_path": str(env.resolve()), "pending_key": NEW, "predecessor_digest": verify_device_cmd._hash(OLD),
+        "device_code": DEVICE, "topos_id": TOPOS, "control_plane": "https://fixture.invalid",
+    })
+    def unexpected_request(_request):
+        pytest.fail("verification credentials left the original control plane")
+
+    monkeypatch.setattr(pair_cmd, "_transport", httpx.MockTransport(unexpected_request))
+    runner = CliRunner()
+    monkeypatch.setattr(pair_cmd, "_cp_http_base", lambda: "http://different-fixture.invalid")
+    cleartext = runner.invoke(verify_device_cmd.verify_device_command)
+    assert cleartext.exit_code and "needs an HTTPS" in cleartext.output
+    monkeypatch.setattr(pair_cmd, "_cp_http_base", lambda: "https://different-fixture.invalid")
+    changed = runner.invoke(verify_device_cmd.verify_device_command)
+    assert changed.exit_code and "Use the original control plane" in changed.output
+    assert commands._read_env_file_key(env) == OLD and stage.exists()
