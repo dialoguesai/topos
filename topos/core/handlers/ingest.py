@@ -177,7 +177,15 @@ async def handle_app_ingest(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
                 "error_code": "schema_validation",
                 "error": "user_id and dataset_id required",
             }
-        if not records:
+        # Ids of records this app sent earlier that it takes back (ingestion/app_retract.py). A write may carry
+        # records, a retract, or both; the records are written first.
+        from ...ingestion.app_retract import RetractRejected, retract_ids
+
+        try:
+            retracting = retract_ids(payload.get("retract"))
+        except RetractRejected as exc:
+            return {"id": req_id, "status": "error", "error_code": "schema_validation", "error": str(exc)}
+        if not records and not retracting:
             return {
                 "id": req_id,
                 "status": "error",
@@ -254,6 +262,39 @@ async def handle_app_ingest(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
                 len(errors),
                 errors[0].get("error"),
             )
+        retracted: Optional[Dict[str, int]] = None
+        if retracting:
+            from ...features.provenance.writer_class import current_writer_class
+            from ...ingestion.app_retract import retract_app_records
+
+            retract_writer = current_writer_class()
+
+            def _retract() -> Optional[Dict[str, int]]:
+                # Deletes with full lineage under the write gate: off the event loop, own connection.
+                own = hub.get_db_connection()
+                if own is None:
+                    return None
+                return retract_app_records(
+                    own,
+                    source_id=source_id,
+                    record_ids=retracting,
+                    dataset_ids=(dataset_id, writer_dataset_id),
+                    writer_class=retract_writer,
+                )
+
+            try:
+                retracted = await asyncio.to_thread(_retract)
+            except Exception as exc:  # noqa: BLE001 — reported as the write's failure below
+                logger.warning("[PIPELINE:APP_RETRACT] failed: source_id=%s error=%s", source_id, exc, exc_info=True)
+                retracted = None
+            if retracted is None:
+                return {
+                    "id": req_id,
+                    "status": "error",
+                    "error_code": "engine_error",
+                    "error": f"Retract failed for source_id={source_id}",
+                    "payload": {"records_processed": processed, "records_total": records_total, "errors": errors},
+                }
         if user_id:
             resource_id = (payload.get("resource_id") or "").strip() or f"dataset:{user_id}:{dataset_id or 'default'}"
 
@@ -283,6 +324,11 @@ async def handle_app_ingest(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
             "records_total": records_total,
             "errors": errors,
         }
+        if retracted is not None:
+            # Counts only: which rows went stays owner-side (DR-29). Its presence tells an app this node retracts.
+            response_payload["records_retracted"] = retracted["retracted"]
+            response_payload["retract_missing"] = retracted["missing"]
+            response_payload["retract_refused"] = retracted["refused"]
         if processed > 0 and enrichment_contexts:
             db_conn = hub.get_db_connection()
             if db_conn:
@@ -333,7 +379,7 @@ async def handle_app_ingest(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
             response_payload["write_id"] = write_id
         elif write_id:
             response_payload["write_id"] = write_id
-        if processed == 0:
+        if processed == 0 and records_total > 0:
             return {
                 "id": req_id,
                 "status": "error",

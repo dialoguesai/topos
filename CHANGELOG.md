@@ -9,6 +9,17 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Added
+- **An app can take back records it sent (`app_ingest` `retract`).** `[D]` A transcript app that sends a preview
+  line by line while recording, then the finished turns under other ids after Stop, had no way to remove the
+  preview, so the conversation kept its words twice (90 preview lines beside 20 turns for one 9-minute recording).
+  An app write may now carry `retract`, a list of at most 500 ids it sent earlier, with or without records. Each is
+  removed as the owner's Data Explorer delete removes a row with its full lineage: the stored row, its raw copy (so
+  a reprocess does not bring it back) and what was derived from it. An app reaches only what it could overwrite:
+  rows of its own source, in the write's dataset, leaf rows only (a conversation stays), and never a row the owner
+  holds unless it writes as the owner's own app. The reply gives counts (`records_retracted`, `retract_missing`,
+  `retract_refused`); an id with no row is not an error.
+
 ## [1.5.66] — 2026-12-07
 
 ### Changed
