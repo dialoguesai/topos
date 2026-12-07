@@ -2457,7 +2457,7 @@ wheels = [
 
 [[package]]
 name = "topos-node"
-version = "1.5.65"
+version = "1.5.66"
 source = { editable = "." }
 dependencies = [
     { name = "asgi-lifespan" },
