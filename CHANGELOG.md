@@ -9,6 +9,30 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Changed
+- **The claim lane judges a local model by progress, not by a fixed timeout, and a timeout never loses work.** `[C]`
+  The lane's local reader cap was 20 s, sized on one machine. On another it timed out most checks: a warm reader
+  call there took 45 to 56 s, and the claim lane's 27B and the derivation lane's 9B, which did not fit in memory
+  together, reloaded each other on almost every request. Each timeout was stored as `unable`, spent one of three
+  attempts, and the row then fell out of the 7-day window unchecked.
+  - *Progress, not total time.* Local replies are streamed. Once sent, a call waits for its first token as long as
+    this host's measured load and prompt speed say it needs (three times the expectation, at least 120 s), then fails
+    only when tokens stop for 60 s. Time spent queued at the node's model gate does not count. The new failure
+    causes are `load_timeout` and `stalled`.
+  - *Measured per machine.* The node keeps each local model's running load time and prompt and generation speed
+    from the host's own counters, and shows them in the local serving status.
+  - *Background work in turns.* Background requests to a second model wait while the first model's background work
+    is running or ended in the last 30 s, for at most 120 s, so two lanes on two models alternate in runs instead of
+    on every request. A model the host already has loaded beside it is not held. The owner's own requests are never
+    held. `TOPOS_LOCAL_MODEL_BATCH_S=0` turns this off.
+  - *Cheaper checks.* The reader asks for only as many claims as the lane checks (one at effort low; it asked for
+    three), and its reply is capped by length.
+  - *Deferred, not spent.* A check the machine could not finish (no load, no first token, a stall, the deadline, no
+    host, a 5xx) is not stored and spends no attempt. The record is owed again after a wait that doubles from 10
+    minutes up to 6 hours, even once it is older than the window (`truth_deferred`), and the lane rests 5 minutes
+    before queuing more. Rows stored as timeouts by earlier builds are checked again past the three-attempt cap. An
+    unparseable reply or a model error still counts as an attempt.
+
 ## [1.5.65] — 2026-12-07
 
 ### Added

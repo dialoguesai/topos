@@ -26,10 +26,10 @@ def host(monkeypatch):
     away_config.apply(away_config.DEFAULT)
     reached = []
 
-    def post(url, body, headers, timeout):
+    def post(url, body, *, ceiling, first_token_s, stall_s):
         reached.append(time.monotonic())
         return {"message": {"content": "{}"}, "prompt_eval_count": 1, "eval_count": 1}
-    monkeypatch.setattr(verify_v2_models, "_post_json", post)
+    monkeypatch.setattr(verify_v2_models, "_stream_chat", post)
     yield reached
     while answer_gate.owner_frames():
         answer_gate.owner_frame_ended()

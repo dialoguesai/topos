@@ -139,7 +139,14 @@ GROUNDED_VECTOR = False
 #: each with eight fields: on the owner's node a spent row's reader wrote 343 tokens for three claims and took 21.5 s
 #: against the lane's 20 s cap (27 Oct 2026). Generation is greedy and left to right, so the first claim is written the
 #: same way either way; the grammar only closes the list after it. Off: the reader is asked for up to three, as before.
-LEAN_READ = False
+#: On since 7 Dec 2026: on the owner's host a warm reader call wrote 252 tokens (27B) and 380 to 410 (9B) for three
+#: claims when the lane checks one, about two thirds of each call spent on claims nobody checks.
+LEAN_READ = True
+#: The reader's reply is capped at READ_TOKENS_BASE plus READ_TOKENS_PER_CLAIM for each claim its schema allows, so a
+#: degenerate stream ends as unparseable instead of running on. The longest measured reading was about 137 tokens a
+#: claim (the 9B's 410 for three, 7 Dec 2026); the cap leaves well over twice that.
+READ_TOKENS_BASE = 192
+READ_TOKENS_PER_CLAIM = 192
 #: VERIFY_V2_READ_POLARITY (lean v3 increment B, 27 Oct 2026): the reader says of each claim whether it affirms or
 #: denies ("I use X" / "I never use X"): one more enum field in the same call. The lane stores it beside the claim's
 #: polarity-blind key (``claim_key``), so a statement and its negation are two groups in the cards and a reversal can
@@ -400,15 +407,22 @@ def _read_schema(why_not, polarity: bool = False, intentions: bool = False) -> D
     }
 
 
-READ_SCHEMA = _read_schema(WHY_NOT)
-READ_SCHEMA_WITH_OTHERS = _read_schema(w for w in WHY_NOT if w != "not_about_the_owner")
+def _capped(schema: Dict[str, Any]) -> OutputSchema:
+    """A reader schema with its reply capped for the claims it allows (READ_TOKENS_BASE, READ_TOKENS_PER_CLAIM)."""
+    allowed = int(schema["properties"]["claims"].get("maxItems") or MAX_CLAIMS)
+    return OutputSchema(schema, max_tokens=READ_TOKENS_BASE + READ_TOKENS_PER_CLAIM * allowed)
+
+
+READ_SCHEMA = _capped(_read_schema(WHY_NOT))
+READ_SCHEMA_WITH_OTHERS = _capped(_read_schema(w for w in WHY_NOT if w != "not_about_the_owner"))
 
 
 @lru_cache(maxsize=None)
 def _lean_read_schema(about_others: bool, max_claims: int, polarity: bool = False, intentions: bool = False) -> Dict[str, Any]:
     schema = _read_schema((w for w in WHY_NOT if not about_others or w != "not_about_the_owner"), polarity, intentions)
     schema["properties"]["claims"]["maxItems"] = max_claims
-    return schema
+    return _capped(schema)
+
 
 
 def read_schema_for(req: "ClaimRequest") -> Dict[str, Any]:

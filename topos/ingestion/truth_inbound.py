@@ -69,10 +69,16 @@ MAX_BATCH_SIZE = 200
 JOB_BUDGET_S = 60.0
 DEADLINE_S = 30.0
 EFFORT = "low"
-#: The reader's cap on the local model, inside DEADLINE_S. The first evening on the owner's node (23 Oct 2026) timed
-#: out 116 of 119 gate-passed rows at the engine's 8 s, which was sized for the hosted 70B; a deadline of 30 s leaves
-#: 10 s for retrieval and the one judge call at effort low.
-LOCAL_READ_TIMEOUT_S = 20.0
+#: The local model's deadline and reader cap: a ceiling, not an expectation. A local check is judged by progress
+#: (``verify_v2_models.LocalChat``): it waits for a first token as long as this host's measured load and prompt speed
+#: say it needs, then fails only when tokens stop. A fixed cap sized on one machine failed on the next: 20 s (23 Oct
+#: 2026) timed out most checks on the owner's own host on 7 Dec 2026, where a warm reader call took 45 to 56 s. A
+#: check that does end on the machine is deferred, not stored (``truth_checks.DEFERRED_TABLE``).
+LOCAL_DEADLINE_S = 1800.0
+LOCAL_READ_TIMEOUT_S = LOCAL_DEADLINE_S
+#: After a check the machine could not finish, the lane queues nothing new for this long: the host is busy or
+#: struggling, and the next row would most likely end the same way. Kept in memory: a restart starts afresh.
+MACHINE_WAIT_S = 300.0
 #: The reader's source kind for each truth source (``verify_v2.SOURCE_KINDS``).
 SOURCE_KINDS = {"imessage": "message", "signal": "message", "transcripts": "transcript", "journal": "journal"}
 #: How long an ``unable`` row waits before the same model, effort and reader timeout check it again.
@@ -97,6 +103,19 @@ _OWNER_ROWS = {"conversation_messages": " AND (m.is_from_self = 1 OR LOWER(COALE
 WARM_LOCAL_ENV = "TOPOS_VERIFY_V2_WARM_LOCAL"
 #: The longest a load may take before the batch is deferred (a cold 9B behind a 27B unload took 76 s).
 WARM_TIMEOUT_S = 120.0
+
+
+_machine_wait_until = float("-inf")
+
+
+def machine_waiting(now: Optional[float] = None) -> bool:
+    """Whether the lane is waiting after a check the machine could not finish (MACHINE_WAIT_S)."""
+    return (time.monotonic() if now is None else now) < _machine_wait_until
+
+
+def _machine_wait() -> None:
+    global _machine_wait_until
+    _machine_wait_until = time.monotonic() + MACHINE_WAIT_S
 
 
 def warm_local_on() -> bool:
@@ -175,24 +194,40 @@ def _chosen(sources: List[str], conn: Any = None) -> List[Tuple[str, str, str, s
 
 def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] = None,
          window_days: int = WINDOW_DAYS) -> List[List[str]]:
-    """``[table, record_id]`` pairs still to check for the chosen sources from the last ``window_days``, newest first."""
-    from ..query.truth_checks import CHECKS_TABLE, _present
+    """``[table, record_id]`` pairs still to check for the chosen sources: first the deferred ones whose wait is over
+    (``truth_checks.DEFERRED_TABLE``, whatever their age), longest deferred first; then the last ``window_days``,
+    newest first. A record still waiting out a deferral is not owed yet."""
+    from ..query.truth_checks import CHECKS_TABLE, DEFERRED_TABLE, _present
 
-    cutoff = _cutoff(now or datetime.now(timezone.utc), window_days)
+    moment = now or datetime.now(timezone.utc)
+    cutoff = _cutoff(moment, window_days)
     checked = _present(conn, CHECKS_TABLE)
+    deferred = _present(conn, DEFERRED_TABLE)
+    ready: List[Tuple[str, str, str]] = []
     found: List[Tuple[str, str, str]] = []
     for table, id_column, time_column, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         unchecked = (f" AND NOT EXISTS (SELECT 1 FROM {CHECKS_TABLE} t WHERE t.record_table='{table}' "
                      f"AND t.record_id=m.{id_column})") if checked else ""
+        waiting = (f" AND NOT EXISTS (SELECT 1 FROM {DEFERRED_TABLE} d WHERE d.record_table='{table}' "
+                   f"AND d.record_id=m.{id_column} AND d.retry_at > ?)") if deferred else ""
         rows = conn.execute(
             f"SELECT m.{id_column}, m.{time_column} FROM {table} m WHERE m.{time_column} >= ? "
-            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked} "
-            f"ORDER BY m.{time_column} DESC LIMIT ?", (cutoff, *params, int(limit))).fetchall()
+            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked}{waiting} "
+            f"ORDER BY m.{time_column} DESC LIMIT ?",
+            (cutoff, *params, *((moment.isoformat(),) if deferred else ()), int(limit))).fetchall()
         found.extend((str(r[1] or ""), table, str(r[0])) for r in rows if r[0] is not None)
+        if deferred:
+            rows = conn.execute(
+                f"SELECT d.record_id, d.first_at FROM {DEFERRED_TABLE} d JOIN {table} m ON m.{id_column} = d.record_id "
+                f"WHERE d.record_table = '{table}' AND d.retry_at <= ? AND m.{time_column} < ? "
+                f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked} ORDER BY d.first_at LIMIT ?",
+                (moment.isoformat(), cutoff, *params, int(limit))).fetchall()
+            ready.extend((str(r[1] or ""), table, str(r[0])) for r in rows if r[0] is not None)
+    ready.sort(key=lambda item: item[0])
     found.sort(key=lambda item: item[0], reverse=True)
-    return [[table, record_id] for _, table, record_id in found[:limit]]
+    return [[table, record_id] for _, table, record_id in (ready + found)[:limit]]
 
 
 def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
@@ -200,12 +235,15 @@ def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
     """``[table, record_id]`` pairs of stored ``unable`` checks to run again (``truth_checks.recheck_reason`` against
     the lane's ``signature``), newest check first. Only rows the job will not skip: still a chosen source's row, with
     text, in its table (else a batch of skipped rows would queue itself again and again)."""
-    from ..query.truth_checks import CHECKS_TABLE, _present, recheck_reason, state_columns, state_of
+    from ..query.truth_checks import CHECKS_TABLE, DEFERRED_TABLE, _present, recheck_reason, state_columns, state_of
 
     if limit <= 0 or not _present(conn, CHECKS_TABLE):
         return []
     moment = now or datetime.now(timezone.utc)
     columns = state_columns(conn)
+    deferred = _present(conn, DEFERRED_TABLE)
+    waiting = (f" AND NOT EXISTS (SELECT 1 FROM {DEFERRED_TABLE} d WHERE d.record_table = c.record_table "
+               "AND d.record_id = c.record_id AND d.retry_at > ?)") if deferred else ""
     found: List[Tuple[bool, str, str, str]] = []
     for table, id_column, _, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
@@ -213,7 +251,8 @@ def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
         rows = conn.execute(
             f"SELECT c.created_at, c.record_id, {columns} FROM {CHECKS_TABLE} c JOIN {table} m "
             f"ON m.{id_column} = c.record_id WHERE c.record_table = ? AND c.verdict = 'unable' "
-            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}", (table, *params)).fetchall()
+            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{waiting}",
+            (table, *params, *((moment.isoformat(),) if deferred else ()))).fetchall()
         for created, record_id, *state in rows:
             why = recheck_reason(state_of(state), signature, now=moment, cooldown_s=RECHECK_COOLDOWN_S)
             if why:
@@ -249,6 +288,8 @@ def enqueue_truth_checks(conn: Any, *, now: Optional[datetime] = None) -> Option
     moment = now or datetime.now(timezone.utc)
     until = paused_until(conn)
     if settings["model"] == "hosted" and until is not None and until > moment:
+        return None
+    if machine_waiting():
         return None
     ensure_pipeline_jobs_schema(conn)
     in_flight = "SELECT 1 FROM pipeline_jobs WHERE kind=? AND status IN ('queued','running') LIMIT 1"
@@ -359,7 +400,7 @@ def _prepare(conn: Any, table: str, record_id: str, sources: List[str], signatur
         speaker=speaker_for_reader(record),
         about_others=not record["owner"],
         effort=EFFORT,
-        deadline_s=DEADLINE_S,
+        deadline_s=max(DEADLINE_S, float(signature[2] or 0)),  # the local ceiling (LOCAL_DEADLINE_S), else 30 s
         read_timeout_s=signature[2],
         source_kind=SOURCE_KINDS.get(record["source"], "message"),
         speaker_is_owner=bool(record["owner"]),
@@ -445,10 +486,25 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
 
 
 def _store(conn: Any, row: Dict[str, Any], attempt: int) -> Optional[str]:
-    """A first check is a new row; a later one replaces the ``unable`` row's result in place."""
-    from ..query.truth_checks import record_check, recheck
+    """A first check is a new row; a later one replaces the ``unable`` row's result in place. A record held for the
+    machine is no longer held once a check of it is stored."""
+    from ..query.truth_checks import record_check, recheck, undefer
 
-    return record_check(conn, row) if attempt <= 1 else recheck(conn, row, attempt)
+    stored = record_check(conn, row) if attempt <= 1 else recheck(conn, row, attempt)
+    undefer(conn, row["record_table"], row["record_id"])
+    return stored
+
+
+def _defer(conn: Any, table: str, record_id: str, cause: str) -> str:
+    from ..query.truth_checks import defer
+
+    return defer(conn, table, record_id, cause)
+
+
+def _undefer(conn: Any, table: str, record_id: str) -> None:
+    from ..query.truth_checks import undefer
+
+    undefer(conn, table, record_id)
 
 
 async def _verify(request: Any, chat: Any) -> Dict[str, Any]:
@@ -537,6 +593,8 @@ def _count_lane(conn: Any, daily: Dict[str, Dict[str, int]]) -> None:
 
 
 async def _run_batch(records, settings, chat, pace, signature, started, counts, tally, hosted, gate) -> Dict[str, Any]:
+    from ..query.truth_checks import machine_caused
+
     warming = not hosted and warm_local_on()
     if warming:
         counts.update({"warmed": 0, "warm_failed": 0, "warm_s": 0.0})
@@ -547,6 +605,7 @@ async def _run_batch(records, settings, chat, pace, signature, started, counts, 
             break
         prepared = await asyncio.to_thread(_db, _prepare, table, record_id, settings["sources"], signature)
         if prepared is None:
+            await asyncio.to_thread(_db, _undefer, table, record_id)  # no longer the lane's, or checked meanwhile
             counts["skipped"] += 1
             tally("unresolved", "skipped")
             continue
@@ -580,6 +639,16 @@ async def _run_batch(records, settings, chat, pace, signature, started, counts, 
             counts["paused"] = True
             counts["deferred"] = len(records) - index
             tally(record["source"], "paused")
+            tally(record["source"], "deferred", len(records) - index)
+            break
+        if result.get("verdict") == "unable" and machine_caused(result.get("reason")):
+            # The machine could not finish this check: nothing stored, no attempt spent, the record owed again after a
+            # wait, and the lane rests before it queues more (MACHINE_WAIT_S).
+            await asyncio.to_thread(_db, _defer, table, record_id, str(result.get("reason")))
+            _machine_wait()
+            counts["machine_deferred"] = 1
+            counts["machine_cause"] = str(result.get("reason"))[:60]
+            counts["deferred"] = len(records) - index
             tally(record["source"], "deferred", len(records) - index)
             break
         row = check_row(record, result, model=_model_label(chat), read_timeout_s=request.read_timeout_s, said_at=request.said_at)

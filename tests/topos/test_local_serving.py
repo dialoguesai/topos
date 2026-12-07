@@ -35,7 +35,12 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(ls, "_sized_at", float("-inf"))
     monkeypatch.setattr(ls, "_stats", {"releases": 0, "last_release": None, "lowered_context": 0,
                                        "kept_larger_context": 0, "raised_context": 0, "switch_holds": 0,
-                                       "held_s_max": 0.0, "recycles": 0, "last_recycle": None, "not_sent": 0})
+                                       "held_s_max": 0.0, "recycles": 0, "last_recycle": None, "not_sent": 0,
+                                       "batch_holds": 0})
+    monkeypatch.setattr(ls, "BATCH_S", 30.0)
+    monkeypatch.setattr(ls, "_turn", {"model": None, "at": float("-inf")})
+    monkeypatch.setattr(ls, "_batched", set())
+    monkeypatch.setattr(ls, "_speeds", {})
 
 
 def test_every_caller_context_becomes_the_one_serving_context():
@@ -783,3 +788,102 @@ def test_a_generation_that_does_not_stream_is_unwatched_and_one_that_streams_is_
         asyncio.run(device.handle_llm_generation({"id": f"r{stream}", "payload": {
             "provider": "ollama", "model": BIG, "prompt": "p", "stream": stream}}))
     assert seen == [ls.UNWATCHED, ls.LIVE]
+
+
+# Rule 7: background work in turns, one model at a time. Scenario of 7 Dec: the claim lane's 27B and the derivation
+# lane's 9B did not fit together on a host with 8 to 11.5 GiB free, and request-by-request service reloaded one for the
+# other on every call.
+
+def _ticket(model, priority):
+    ticket = ls._Ticket({"model": model, "messages": []}, None)
+    ticket.priority = priority
+    ticket.hold()
+    return ticket
+
+
+def test_background_work_on_another_model_waits_for_the_turn_to_end(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(ls.time, "monotonic", lambda: clock[0])
+    big = _ticket(BIG, ls.BACKGROUND)
+    assert big.try_send() is True and ls._turn["model"] == ls.model_key(BIG)
+    mid = _ticket(MID, ls.BACKGROUND)
+    assert mid.try_send() is False  # the 27B's turn: it is running
+    big.end()
+    clock[0] = 110.0
+    assert mid.try_send() is False  # its run ended 10 s ago: its lane's next request is likely on the way
+    again = _ticket(BIG, ls.BACKGROUND)
+    assert again.try_send() is True  # the 27B's next request goes ahead of the 9B
+    again.end()
+    clock[0] = 110.0 + ls.BATCH_S + 1
+    assert mid.try_send() is True and ls._turn["model"] == ls.model_key(MID)
+    assert ls._stats["batch_holds"] == 1
+
+
+def test_a_turn_ends_at_the_batch_limit_and_passes_to_the_waiting_model(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(ls.time, "monotonic", lambda: clock[0])
+    big = _ticket(BIG, ls.BACKGROUND)
+    assert big.try_send() is True
+    mid = _ticket(MID, ls.BACKGROUND)
+    assert mid.try_send() is False
+    clock[0] = ls.BATCH_LIMIT
+    assert mid.try_send() is True and ls._turn["model"] == ls.model_key(MID)
+    big.end()
+    nxt = _ticket(BIG, ls.BACKGROUND)
+    assert nxt.try_send() is False  # now the 27B waits for the 9B's turn
+
+
+def test_the_owners_requests_are_never_held_for_a_turn(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(ls.time, "monotonic", lambda: clock[0])
+    assert _ticket(BIG, ls.BACKGROUND).try_send() is True
+    assert _ticket(MID, ls.LIVE).try_send() is True
+    assert _ticket(SMALL, ls.UNWATCHED).try_send() is True
+
+
+def test_a_model_already_loaded_beside_the_turns_is_not_held(monkeypatch):
+    clock = [50.0]
+    monkeypatch.setattr(ls.time, "monotonic", lambda: clock[0])
+    assert _ticket(BIG, ls.BACKGROUND).try_send() is True
+    ls._loaded = ([(BIG, 8192), (MID, 8192)], 49.0)  # room for both
+    mid = _ticket(MID, ls.BACKGROUND)
+    assert mid.try_send() is True and ls._turn["model"] == ls.model_key(BIG)  # sent beside it: the turn stays
+
+
+def test_turns_off_restore_request_by_request(monkeypatch):
+    monkeypatch.setattr(ls, "BATCH_S", 0.0)
+    assert _ticket(BIG, ls.BACKGROUND).try_send() is True
+    assert _ticket(MID, ls.BACKGROUND).try_send() is True
+
+
+# Rule 8: this host's own speed, from each reply's counters.
+
+def test_a_models_speed_is_a_running_average_of_its_replies():
+    ls.record_speed(BIG, {"load_duration": 12e9, "prompt_eval_count": 1400, "prompt_eval_duration": 7e9,
+                          "eval_count": 250, "eval_duration": 50e9})
+    first = ls.speed(BIG)
+    assert first == {"calls": 1, "load_s": 12.0, "prompt_tps": 200.0, "gen_tps": 5.0}
+    ls.record_speed(BIG, {"load_duration": 5e6, "prompt_eval_count": 1400, "prompt_eval_duration": 14e9,
+                          "eval_count": 250, "eval_duration": 50e9})
+    second = ls.speed(BIG)
+    assert second["load_s"] == 12.0  # a model already loaded measures no load
+    assert second["prompt_tps"] == pytest.approx(0.7 * 200 + 0.3 * 100) and second["calls"] == 2
+    ls.record_speed(BIG, {"eval_count": 2, "eval_duration": 1e9})  # too few tokens to measure
+    assert ls.speed(BIG)["calls"] == 2
+    assert ls.status()["speeds"][ls.model_key(BIG)]["gen_tps"] == 5.0
+
+
+def test_limits_follow_the_hosts_measured_speed():
+    # Unmeasured: a slow host's defaults.
+    assert ls.first_token_limit(MID, 1500) == pytest.approx(ls.SPEED_MARGIN * (ls.DEFAULT_LOAD_S + 1500 / ls.DEFAULT_PROMPT_TPS))
+    assert ls.stall_limit(MID) == ls.STALL_FLOOR_S
+    # A fast host: the floor.
+    ls.record_speed(MID, {"load_duration": 2e9, "prompt_eval_count": 1500, "prompt_eval_duration": 1e9,
+                          "eval_count": 400, "eval_duration": 40e9})
+    assert ls.first_token_limit(MID, 1500) == ls.FIRST_TOKEN_FLOOR_S
+    # A slow one: three times what it needs, up to the cap.
+    ls.record_speed(SMALL, {"load_duration": 200e9, "prompt_eval_count": 1500, "prompt_eval_duration": 300e9,
+                            "eval_count": 40, "eval_duration": 400e9})
+    assert ls.first_token_limit(SMALL, 1500) == pytest.approx(ls.SPEED_MARGIN * (200 + 300))
+    assert ls.first_token_limit(SMALL, 15000) == ls.FIRST_TOKEN_MAX_S
+    assert ls.stall_limit(SMALL) == pytest.approx(ls.SPEED_MARGIN * ls.STALL_TOKENS / 0.1)

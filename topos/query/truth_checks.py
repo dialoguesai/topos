@@ -58,6 +58,35 @@ SKIP_REASONS = ("dont_know", "unclear_claim", "need_context", "not_now")
 #: before their source was known.
 LANE_DAILY_TABLE = "truth_lane_daily"
 LANE_COUNTS = ("queued", "gated", "checked", "deferred", "skipped", "paused")
+#: Records whose check the machine could not finish (owner, 7 Dec 2026: "a timeout never loses work"). A check that
+#: ends on the host (no load, no first token, tokens stopped, the deadline, the host gone) is not stored and spends no
+#: attempt: the record is held here and owed again at ``retry_at``, even once it is older than the lane's window. The
+#: row goes when a check of the record is stored, or the record is no longer one the lane checks.
+DEFERRED_TABLE = "truth_deferred"
+#: The first wait after a deferral, doubled for each one after, never more than DEFER_MAX_S.
+DEFER_BASE_S = 600
+DEFER_MAX_S = 6 * 3600
+#: ``model_unavailable:<cause>`` causes that are the machine's, not the model's: the host did not load the model,
+#: send a first token, keep sending, or answer at all, or the request ran out of time. A 5xx from the host is the
+#: machine's too (Ollama answers 500 when a model does not fit). A 4xx (an unknown model), an unparseable or
+#: non-object reply and the wallet's causes are not.
+MACHINE_CAUSES = frozenset({"deadline", "TimeoutError", "timeout", "load_timeout", "stalled", "stream_error", "URLError",
+                            "IncompleteRead", "RemoteDisconnected", "ConnectionResetError", "ConnectionAbortedError",
+                            "ConnectionRefusedError", "BrokenPipeError", "OSError"})
+#: ``operational:<class>`` causes that are the machine's: the node's own database busy or slow under the check.
+MACHINE_OPERATIONAL = frozenset({"TimeoutError", "OperationalError"})
+
+
+def machine_caused(reason: Any) -> bool:
+    """Whether an ``unable`` reason is the machine's (see MACHINE_CAUSES): such a check is deferred, not stored, and a
+    stored row with such a reason (from builds before deferral) is checked again past MAX_ATTEMPTS."""
+    text = str(reason or "")
+    if text == "deadline":
+        return True
+    kind, _, cause = text.partition(":")
+    if kind == "model_unavailable":
+        return cause in MACHINE_CAUSES or (cause.startswith("http_5") and cause[5:].isdigit())
+    return kind == "operational" and cause in MACHINE_OPERATIONAL
 #: Which cards the owner sees by default: their own claims (the lane checks only those from step 1 on; contacts'
 #: claims checked by earlier builds stay stored and appear with ``speakers: "all"``).
 CARD_SPEAKERS = ("owner", "all")
@@ -149,6 +178,16 @@ _DDL = (
         paused INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, source)
     )""",
+    f"""CREATE TABLE IF NOT EXISTS {DEFERRED_TABLE} (
+        record_table TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        cause TEXT,
+        deferrals INTEGER NOT NULL DEFAULT 1,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL,
+        retry_at TEXT NOT NULL,
+        PRIMARY KEY (record_table, record_id)
+    )""",
 ) + truth_audit.DDL
 #: Columns added after 1.5.19 shipped the table: added in place, on first use, to a table an earlier build created
 #: (the table itself was created lazily, with no migration, so its columns are too). ``attempts`` counts the checks
@@ -211,7 +250,7 @@ def _missing_columns(conn: sqlite3.Connection) -> List[Tuple[str, str, str]]:
 def ensure_tables(conn: sqlite3.Connection) -> None:
     """Create the tables on first use, and add the later tables and columns to what an earlier build created. The
     probes are reads, so a node that has everything takes no write gate."""
-    if (tables_present(conn) and all(_present(conn, t) for t in (DISMISSALS_TABLE, SKIPS_TABLE, LANE_DAILY_TABLE, truth_audit.EVENTS, truth_audit.EDGES))
+    if (tables_present(conn) and all(_present(conn, t) for t in (DISMISSALS_TABLE, SKIPS_TABLE, LANE_DAILY_TABLE, DEFERRED_TABLE, truth_audit.EVENTS, truth_audit.EDGES))
             and not _missing_columns(conn)):
         return
     with with_db_write():
@@ -547,12 +586,12 @@ def check_state(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
 def recheck_reason(state: Optional[Dict[str, Any]], signature: Signature, *, now: Optional[datetime] = None,
                    cooldown_s: float) -> Optional[str]:
     """Why the lane should check a stored row again, or None. Only an ``unable`` row the owner has not labelled, with
-    fewer than :data:`MAX_ATTEMPTS` checks, is checked again: at once when the lane's model, effort or reader timeout
+    fewer than :data:`MAX_ATTEMPTS` checks or a machine-caused reason (:func:`machine_caused`), is checked again: at once when the lane's model, effort or reader timeout
     is not the one its last check ran with (a timeout the row does not record differs from every timeout), else once
     ``cooldown_s`` has passed since that check."""
     if not state or state.get("verdict") != "unable" or state.get("labelled"):
         return None
-    if int(state.get("attempts") or 1) >= MAX_ATTEMPTS:
+    if int(state.get("attempts") or 1) >= MAX_ATTEMPTS and not machine_caused(state.get("reason")):
         return None
     reason = str(state.get("reason") or "")
     if reason.startswith(WAITING):  # a plan's placeholder: checked once its window and the grace have passed, never before
@@ -572,6 +611,41 @@ def recheck_reason(state: Optional[Dict[str, Any]], signature: Signature, *, now
     return None
 
 
+def defer(conn: sqlite3.Connection, table: str, record_id: str, cause: Any, *, now: Optional[datetime] = None) -> str:
+    """Hold a record whose check the machine could not finish, owed again after a wait that doubles with each deferral
+    (DEFER_BASE_S, at most DEFER_MAX_S). Returns ``retry_at``."""
+    ensure_tables(conn)
+    moment = now or now_utc()
+    with batched_writes(conn):
+        found = conn.execute(f"SELECT deferrals FROM {DEFERRED_TABLE} WHERE record_table=? AND record_id=?",
+                             (table, record_id)).fetchone()
+        deferrals = int(found[0] or 0) + 1 if found else 1
+        retry_at = (moment + timedelta(seconds=min(DEFER_MAX_S, DEFER_BASE_S * 2 ** min(deferrals - 1, 16)))).isoformat()
+        conn.execute(
+            f"INSERT INTO {DEFERRED_TABLE} (record_table, record_id, cause, deferrals, first_at, last_at, retry_at) "
+            "VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT(record_table, record_id) DO UPDATE SET cause=excluded.cause, "
+            "deferrals=deferrals + 1, last_at=excluded.last_at, retry_at=excluded.retry_at",
+            (table, record_id, str(cause or "")[:120] or None, moment.isoformat(), moment.isoformat(), retry_at))
+        commit_connection(conn)
+    return retry_at
+
+
+def undefer(conn: sqlite3.Connection, table: str, record_id: str) -> None:
+    """A deferred record was checked and stored, or is no longer the lane's: it is no longer held."""
+    if not _present(conn, DEFERRED_TABLE):
+        return
+    with batched_writes(conn):
+        conn.execute(f"DELETE FROM {DEFERRED_TABLE} WHERE record_table=? AND record_id=?", (table, record_id))
+        commit_connection(conn)
+
+
+def deferred_count(conn: sqlite3.Connection) -> int:
+    """How many records the lane holds for the machine (for the lane's status)."""
+    if not _present(conn, DEFERRED_TABLE):
+        return 0
+    return int(conn.execute(f"SELECT COUNT(*) FROM {DEFERRED_TABLE}").fetchone()[0] or 0)
+
+
 def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Optional[str]:
     """Replace an ``unable`` row's result with a later check of the same record, in place: the row keeps its id, its
     week and its ``created_at`` (the week the record was first checked), and ``attempts`` becomes ``attempt``.
@@ -580,7 +654,7 @@ def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Op
     ensure_tables(conn)
     if check.get("verdict") not in VERDICTS or check.get("speaker_kind") not in ("owner", "contact"):
         raise TruthRequestError("invalid_check")
-    if type(attempt) is not int or not 2 <= attempt <= MAX_ATTEMPTS:
+    if type(attempt) is not int or attempt < 2:  # how many is recheck_reason's to decide
         raise TruthRequestError("invalid_check")
     with batched_writes(conn):
         found = conn.execute(
@@ -811,6 +885,19 @@ def _gone_from(conn: sqlite3.Connection, table: str) -> str:
         f" AND NOT EXISTS (SELECT 1 FROM {table} m WHERE m.{id_column} = c.record_id)")
 
 
+def _forget_deferred(conn: sqlite3.Connection) -> None:
+    """Drop the deferrals of records no longer in their table: a removed record is not owed a check."""
+    if not _present(conn, DEFERRED_TABLE):
+        return
+    with batched_writes(conn):
+        for table, (id_column, _, _) in CHECKED_TABLES.items():
+            gone = (f" AND NOT EXISTS (SELECT 1 FROM {table} m WHERE m.{id_column} = d.record_id)"
+                    if _present(conn, table) else "")
+            conn.execute(f"DELETE FROM {DEFERRED_TABLE} WHERE rowid IN (SELECT d.rowid FROM {DEFERRED_TABLE} d "
+                         f"WHERE d.record_table = ?{gone})", (table,))
+        commit_connection(conn)
+
+
 def forget_records(conn: sqlite3.Connection, records: Optional[Iterable[Any]] = None) -> int:
     """Delete the checks of removed records, with their labels, dismissals, skips and ``verified_claim`` objects: a
     claim read out of a record does not outlive it. Returns the number of checks removed.
@@ -862,6 +949,7 @@ def forget_records(conn: sqlite3.Connection, records: Optional[Iterable[Any]] = 
         for table in CHECKED_TABLES:
             gone += [str(r[0]) for r in conn.execute(
                 f"SELECT c.check_id FROM {CHECKS_TABLE} c WHERE c.record_table = ?{_gone_from(conn, table)}", (table,))]
+    _forget_deferred(conn)
     if not gone:
         return 0
     with batched_writes(conn):

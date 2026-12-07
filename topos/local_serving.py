@@ -98,6 +98,21 @@ after another client had reloaded it. So, 6:
    request waits behind it or however far it grew. A node that restarts starts with ``_used`` empty: a model its
    previous process left loaded is the host's to evict until the node sends it a request.
 
+The claim lane's timeouts of 7 Dec showed two more costs, on a host with 8 to 11.5 GiB free for models. The claim
+lane's 27B (11.3 GiB at 8,192) and the derivation lane's 9B (8.9 GiB) did not fit together, both were background work,
+and rule 3 served them request by request, so the host loaded one, then the other, then the first again: a warm reader
+call took 45 to 56 s, a switch 12 to 21 s more. And every caller sized its timeout once, for one machine. So, 7 and 8:
+
+7. ``_turn``: background work goes to one model at a time, in turns. A background request to another model is held
+   while the model whose turn it is has a background request held or in flight, or ended one in the last ``BATCH_S``;
+   at ``BATCH_LIMIT`` it is sent and the turn passes to its model. So two background lanes on two models alternate in
+   runs instead of on every request. A model the host already has loaded (by a fresh reading) is not held: there was
+   room for both. The owner's own requests and unwatched generation are never held by a turn.
+   ``TOPOS_LOCAL_MODEL_BATCH_S`` sets ``BATCH_S`` (30 s), and 0 turns the rule off.
+8. ``record_speed`` / ``speed``: each local chat reply's own counters (load, prompt and generation seconds and tokens)
+   kept per model as a running average, so a caller can size its limits from this host's measured speed
+   (``first_token_limit``, ``stall_limit``) instead of a number chosen on another machine. ``status`` shows them.
+
 This module counts requests and sends unloads. It reads no prompt and logs no content, only model names, contexts,
 counts and seconds. With the node's opt-in diagnostics on (docs/OBSERVABILITY.md), each request is also a
 ``topos.local_model.request`` span with the same: model, context, whether it is background, how long the node held
@@ -194,6 +209,26 @@ GROWTH_PERIOD = 10.0
 #: Characters per token when estimating whether a prompt needs more than CONTEXT. Low on purpose (JSON, names and
 #: other languages run below 4), so a prompt near the line keeps the context its caller asked for.
 _CHARS_PER_TOKEN = 3
+#: Rule 7. While the model whose background turn it is ran or ended a background request this recently, a background
+#: request to another model is held. 0: no turns.
+BATCH_S = float(_env_int("TOPOS_LOCAL_MODEL_BATCH_S", 30))
+#: No background request is held for another model's turn longer than this; it is then sent and takes the turn.
+BATCH_LIMIT = 120.0
+#: Rule 8. Weight of the newest reply in each model's running speed.
+SPEED_WEIGHT = 0.3
+#: A local reply's first token is waited for this many times what this host's speed says it needs (a load, then
+#: reading the prompt), and never less than FIRST_TOKEN_FLOOR_S nor more than FIRST_TOKEN_MAX_S.
+SPEED_MARGIN = 3.0
+FIRST_TOKEN_FLOOR_S = 120.0
+FIRST_TOKEN_MAX_S = 1800.0
+#: Before a model has been measured on this host: a load as slow as a cold 9B behind a 27B unload (76 s, 27 Oct)
+#: with room to spare, and prompt reading at a slow CPU host's rate.
+DEFAULT_LOAD_S = 120.0
+DEFAULT_PROMPT_TPS = 20.0
+#: Once tokens flow, a reply that sends nothing for this long has stalled (a token takes 0.1 to 0.2 s on the owner's
+#: host), or for SPEED_MARGIN times STALL_TOKENS tokens at this host's measured rate when that is longer.
+STALL_FLOOR_S = 60.0
+STALL_TOKENS = 20
 
 _lock = threading.Lock()
 _ids = itertools.count(1)
@@ -215,6 +250,12 @@ _recycling: set = set()
 _draining: Dict[str, Tuple[str, int, float]] = {}
 #: Models this node has sent a request to since the host loaded them, and when it last did (monotonic): rule 6.
 _used: Dict[str, float] = {}
+#: Rule 7: the model whose background turn it is, and when it last started or ended a background request (monotonic).
+_turn: Dict[str, Any] = {"model": None, "at": float("-inf")}
+#: Requests held for another model's turn at least once (tokens), for the ``batch_holds`` count.
+_batched: set = set()
+#: Rule 8: each model's running speed: prompt_tps, gen_tps, load_s (from loads of a second or more), calls.
+_speeds: Dict[str, Dict[str, float]] = {}
 #: When the watchdog last read the host's sizes (monotonic).
 _sized_at = float("-inf")
 #: lowered_context: requests that asked for more than CONTEXT and did not need it (home chat's 81,920).
@@ -223,7 +264,7 @@ _sized_at = float("-inf")
 #: not_sent: requests whose hold used up their caller's limit, so the node never sent them (HoldExpired).
 _stats: Dict[str, Any] = {"releases": 0, "last_release": None, "lowered_context": 0, "kept_larger_context": 0,
                           "raised_context": 0, "switch_holds": 0, "held_s_max": 0.0, "recycles": 0,
-                          "last_recycle": None, "not_sent": 0}
+                          "last_recycle": None, "not_sent": 0, "batch_holds": 0}
 
 
 class HoldExpired(TimeoutError):
@@ -377,11 +418,94 @@ def _admit(token: int, now: float, limit: Optional[float], *, waited: bool = Tru
     # One model's requests go in priority order, each priority by arrival.
     if any(m == model and (p, a, t) < (priority, arrived, token) for t, (m, p, a) in _held.items() if t != token):
         return False, False
+    if priority == BACKGROUND and held < BATCH_LIMIT:
+        turn = _turn_holder(now)
+        if turn is not None and turn != model and not _loaded_now(model, now):
+            _batched.add(token)
+            return False, False
     if held < HOLD_LIMIT:
         for waiting, waiting_priority in _waiters(now):
             if waiting != model and priority >= waiting_priority:
                 return False, True
     return True, False
+
+
+def _turn_holder(now: float) -> Optional[str]:
+    """Rule 7: the model whose background turn it is, or None. Call with ``_lock``."""
+    model = _turn["model"]
+    if BATCH_S <= 0 or not model:
+        return None
+    if any(m == model and p == BACKGROUND for m, _, _, p in _in_flight.values()):
+        return model
+    if any(m == model and p == BACKGROUND for m, p, _ in _held.values()):
+        return model
+    return model if now - _turn["at"] < BATCH_S else None
+
+
+def _loaded_now(model: str, now: float) -> bool:
+    """Whether the watchdog's fresh reading lists the model loaded (any context). Call with ``_lock``."""
+    loaded, read_at = _loaded
+    return now - read_at <= _LOADED_FRESH_SECONDS and any(model_key(name) == model for name, _ in loaded)
+
+
+def _take_turn(model: str, held: float, now: float) -> None:
+    """A background request to ``model`` was sent: its model has the turn unless another model holds it and this
+    one was sent beside it (room) before BATCH_LIMIT. Call with ``_lock``."""
+    holder = _turn_holder(now)
+    if holder is None or holder == model or held >= BATCH_LIMIT:
+        _turn.update(model=model, at=now)
+
+
+def record_speed(model: str, reply: Dict[str, Any]) -> None:
+    """Rule 8: fold one reply's own counters (Ollama's ``load_duration``, ``prompt_eval_*``, ``eval_*``, in ns) into
+    the model's running speed. Counts too small to measure a rate are left out."""
+    def seconds(key: str) -> float:
+        value = reply.get(key)
+        return float(value) / 1e9 if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def count(key: str) -> int:
+        value = reply.get(key)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+    samples = {}
+    if count("prompt_eval_count") >= 32 and seconds("prompt_eval_duration") > 0:
+        samples["prompt_tps"] = count("prompt_eval_count") / seconds("prompt_eval_duration")
+    if count("eval_count") >= 8 and seconds("eval_duration") > 0:
+        samples["gen_tps"] = count("eval_count") / seconds("eval_duration")
+    if seconds("load_duration") >= 1.0:
+        samples["load_s"] = seconds("load_duration")
+    if not samples:
+        return
+    with _lock:
+        entry = _speeds.setdefault(model_key(model), {"calls": 0})
+        for key, value in samples.items():
+            entry[key] = value if key not in entry else (1 - SPEED_WEIGHT) * entry[key] + SPEED_WEIGHT * value
+        entry["calls"] += 1
+
+
+def speed(model: str) -> Dict[str, float]:
+    """The model's running speed on this host ({} before its first measured reply)."""
+    with _lock:
+        return dict(_speeds.get(model_key(model)) or {})
+
+
+def first_token_limit(model: str, prompt_tokens: float) -> float:
+    """How long a request to ``model`` with about ``prompt_tokens`` may wait for its first token once sent: SPEED_MARGIN
+    times a load plus reading the prompt at this host's measured rates (the defaults before any measure)."""
+    measured = speed(model)
+    expected = measured.get("load_s", DEFAULT_LOAD_S) + max(0.0, float(prompt_tokens)) / measured.get("prompt_tps", DEFAULT_PROMPT_TPS)
+    return min(FIRST_TOKEN_MAX_S, max(FIRST_TOKEN_FLOOR_S, SPEED_MARGIN * expected))
+
+
+def stall_limit(model: str) -> float:
+    """How long a reply to ``model`` may send nothing once its tokens have started."""
+    rate = speed(model).get("gen_tps")
+    return max(STALL_FLOOR_S, SPEED_MARGIN * STALL_TOKENS / rate) if rate else STALL_FLOOR_S
+
+
+def prompt_tokens(body: Dict[str, Any]) -> float:
+    """A high estimate of a request's prompt tokens, from its characters."""
+    return _prompt_chars(body) / _CHARS_PER_TOKEN
 
 
 class _Ticket:
@@ -430,6 +554,11 @@ class _Ticket:
                 self.sent = now
                 if self.switch:
                     _stats["switch_holds"] += 1
+                if self.token in _batched:
+                    _batched.discard(self.token)
+                    _stats["batch_holds"] += 1
+                if self.priority == BACKGROUND:
+                    _take_turn(self.model, held, now)
                 _stats["held_s_max"] = max(_stats["held_s_max"], round(held, 1))
         if expired:
             _log.info("local model %s: a request held %.1f s had %.1f s of its caller's %.1f s left; not sent",
@@ -468,7 +597,9 @@ class _Ticket:
     def end(self) -> None:
         with _lock:
             _held.pop(self.token, None)
-            _in_flight.pop(self.token, None)
+            _batched.discard(self.token)
+            if _in_flight.pop(self.token, None) is not None and self.priority == BACKGROUND and _turn["model"] == self.model:
+                _turn["at"] = time.monotonic()
 
 
 @contextlib.contextmanager
@@ -757,6 +888,8 @@ def status() -> Dict[str, Any]:
         stats = dict(_stats)
         contexts = dict(_contexts)
         using = sorted(_ours())
+        speeds = {model: {k: round(v, 1) if k != "calls" else int(v) for k, v in entry.items()} for model, entry in _speeds.items()}
+        turn = _turn_holder(now)
     return {
         "context": CONTEXT or None,
         "contexts": contexts,
@@ -768,5 +901,8 @@ def status() -> Dict[str, Any]:
         "held": len(held),
         "longest_held_s": round(max((now - a for _, _, a in held), default=0.0), 1),
         "models_in_use": using,
+        "batch_s": BATCH_S or None,
+        "background_turn": turn,
+        "speeds": speeds,
         **stats,
     }
