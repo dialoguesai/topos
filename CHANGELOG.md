@@ -9,6 +9,47 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.65] — 2026-12-07
+
+### Added
+- **`topos-node verify-device`: an existing Topos qualifies for lost-device revocation.** `[O]` A Topos set up
+  before lost-device revocation, or after a completed credential rotation, proves custody of its key to its
+  configured control plane, shows a short approval code, and receives the exact replacement key once the owner
+  approves the named Topos. An interrupted attempt resumes on the same service; the saved credential is replaced
+  atomically and the node asks for a restart (#333). Needs the control plane's feature-gated revocation routes and
+  the web approval page; without them the command stops with a retry message and changes nothing.
+
+### Fixed
+- **A transcript speaker is the owner or one address-book person, not a new contact per label.** `[C]` A
+  transcript app names its speakers ("Me", a first name, "Voice 2") and the node keyed a contact by that label, so
+  every recording minted strangers: on one owner's node a single recording left three new contacts where there were
+  two known people and the owner, and the owner's own lines sat under a contact called "Me" as someone else's speech.
+  - *The owner.* The parser carries the app's per-line owner flag (`is_owner`), and a line becomes the owner's
+    (`is_from_self`, the dataset's own contact) only through an owner door (`owner_app`, owner upload, local sync).
+    An unstamped relay write keeps the line someone else's, so an app's say-so never becomes the owner's speech.
+  - *A person by name* (`storage/canonical/speaker_contacts.py`). Any other label links to an address-book person
+    in any of the owner's datasets only when it names exactly one of them: the full name, or a one-word label that
+    is exactly one person's first name. On that node 160 of 399 first names belong to two or more people, so those,
+    labels with digits or brackets ("Voice 2", "Me (live)") and non-matches stay a contact of their own, as before.
+    The link uses the address book's hash key in the writing dataset, the key the node already ties one person
+    across datasets with; nothing is moved or merged.
+  - *A re-send heals.* Sending a recording again moves its lines and the conversation's participant to the owner or
+    the matched person, and leaves no participant behind for the old label. Lines already stored change only then.
+
+### Changed
+- **The claim lane checks app transcripts, and trusts the owner's first claim.** `[D]` An installed source whose
+  definition names the transcript parser is checked as a transcript, so the owner's spoken lines enter the lane.
+  The owner's rule: assume trust first, then report what contradicts.
+  - *Trust first.* An owner claim that nothing backs and nothing goes against is stored `trusted` (a new
+    `truth_checks` column, added on first use). The owner's earlier claims that were not contradicted, dismissed or
+    labelled false become evidence for a later claim that shares at least two words with one (lane `owner_claim`,
+    at most 3 shown). Labels still never feed back as evidence.
+  - *Contradictions in every category.* The judge is asked for contradicting records in every claim category, so a
+    later claim that disagrees with the record is reported instead of passing as unbacked.
+- **App ingest names a missing source.** `[P]` A write for a source that is not installed on the node is refused
+  with `error_code: "source_not_installed"` (was `engine_error`), so the control plane can ask the owner to finish
+  setting the app up. The message text is unchanged.
+
 ## [1.5.64] — 2026-12-03
 
 ### Added

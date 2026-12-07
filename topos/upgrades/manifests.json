@@ -1618,6 +1618,15 @@
       ]
     },
     {
+      "version": "1.5.65",
+      "summary": "Release 1.5.65.",
+      "steps": [],
+      "notes": [
+        "Transcript speakers and the claim lane. No migration and no upgrade step. Data impact: transcript lines already stored keep their contacts until the app sends the recording again, which moves them to the owner or the matched address-book person. The claim lane adds a nullable `trusted` column to truth_checks on first use, starts checking installed transcript sources' owner lines within its usual window, and from the first check on shows the owner's earlier un-contradicted claims as evidence and asks for contradictions in every category. No reprocess: earlier verdicts stay as stored until a check of that row is due again.",
+        "Adds the verify-device command (#333): code only, no data change; it acts only when the owner runs it."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
