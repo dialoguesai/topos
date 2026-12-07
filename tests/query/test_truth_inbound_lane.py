@@ -35,8 +35,10 @@ SHIPPED_OWNER_CLAIMS_ONLY = lane.OWNER_CLAIMS_ONLY  # read before any fixture ch
 @pytest.fixture(autouse=True)
 def every_speaker(monkeypatch):
     """Most tests here describe the lane's machinery with contacts' rows as fixtures, so they run with the step 1
-    owner-only rule off; the tests under "Calibrate step 1" turn it back on."""
+    owner-only rule off; the tests under "Calibrate step 1" turn it back on. The lane's rest after a machine failure
+    is in memory: each test starts without one."""
     monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", False)
+    monkeypatch.setattr(lane, "_machine_wait_until", float("-inf"))
 
 
 def turn_on(conn, **over):
@@ -307,8 +309,8 @@ def test_a_check_builds_the_claim_request_the_design_names(node, monkeypatch):
     assert [t["text"] for t in request.context] == [f"Earlier line {i} about the shed project plans." for i in range(2, 8)]
     assert [t["speaker"] for t in request.context] == ["owner", "Robin Example"] * 3
     assert request.speaker == "Robin Example" and request.about_others is True
-    assert request.effort == "low" and request.deadline_s == 30.0
-    assert request.read_timeout_s == 20.0 and request.source_kind == "message"
+    assert request.effort == "low" and request.deadline_s == lane.LOCAL_DEADLINE_S
+    assert request.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S and request.source_kind == "message"
     said = datetime.fromisoformat(request.said_at)
     assert said.utcoffset() is not None and abs((datetime.now(timezone.utc) - said) - timedelta(hours=1)) < timedelta(minutes=2)
 
@@ -540,7 +542,7 @@ def test_warm_local_loads_a_cold_model_before_the_check_outside_its_caps(node, m
     # One load, before the first check, with the lane's own load cap (not the row's deadline or reader cap).
     assert chat.loads == [lane.WARM_TIMEOUT_S] and out["warmed"] == 1 and out["warm_failed"] == 0
     assert out["checked"] == 2 and len(recorder.requests) == 2 and chat.ps_calls == 2
-    assert all(r.deadline_s == lane.DEADLINE_S and r.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S for r in recorder.requests)
+    assert all(r.deadline_s == lane.LOCAL_DEADLINE_S and r.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S for r in recorder.requests)
     assert [row["attempts"] for row in checks(node.conn)] == [1, 1]
 
 
@@ -674,16 +676,74 @@ def test_a_local_chat_out_of_time_in_the_nodes_hold_is_unavailable_and_sends_not
         chat.warm(0.6)
     assert sent == []
 
-def test_a_deadline_is_stored_as_unable(node, monkeypatch):
+@pytest.mark.parametrize("reason", ["deadline", "model_unavailable:load_timeout", "model_unavailable:stalled",
+                                    "model_unavailable:TimeoutError", "model_unavailable:http_500",
+                                    "model_unavailable:deadline", "operational:OperationalError"])
+def test_a_check_the_machine_could_not_finish_is_deferred_not_stored(node, monkeypatch, reason):
+    """Owner, 7 Dec 2026: "a timeout never loses work". The row is not stored and spends no attempt, the rest of the
+    batch waits, the lane rests before queuing more, and the record is owed again once its wait is over."""
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    add_journal(node.conn, "j2", "I bought new hinges for the shed doors today.", at=ago(hours=3))
     node.conn.commit()
     turn_on(node.conn)
-    late = {"verdict": "unable", "reason": "deadline", "claim": {"text": "The owner built a shed."}, "evidence": [],
+    late = {"verdict": "unable", "reason": reason, "claim": {"text": "The owner built a shed."}, "evidence": [],
             "timings_ms": {"total": 31000.0}}
-    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": late}))
-    run_job({"records": [["journal_entries", "j1"]]})
-    [row] = checks(node.conn)
-    assert row["verdict"] == "unable" and row["reason"] == "deadline"
+    recorder = Recorder({"I finished building the garden shed this morning.": late})
+    monkeypatch.setattr(lane, "_verify", recorder)
+    out = run_job({"records": [["journal_entries", "j1"], ["journal_entries", "j2"]]})
+    assert out["checked"] == 0 and out["deferred"] == 2 and out["machine_deferred"] == 1 and len(recorder.requests) == 1
+    assert checks(node.conn) == []
+    [held] = node.conn.execute("SELECT record_id, deferrals, cause FROM truth_deferred").fetchall()
+    assert tuple(held) == ("j1", 1, reason)
+    assert lane.machine_waiting() and lane.enqueue_truth_checks(node.conn) is None
+    monkeypatch.setattr(lane, "_machine_wait_until", float("-inf"))
+    # j1 waits out its deferral; j2 was never tried and is owed at once.
+    assert lane.owed(node.conn, ["journal"], 10) == [["journal_entries", "j2"]]
+    later = datetime.now(timezone.utc) + timedelta(seconds=store.DEFER_BASE_S + 5)
+    assert lane.owed(node.conn, ["journal"], 10, now=later) == [["journal_entries", "j1"], ["journal_entries", "j2"]]
+
+
+def test_a_deferred_record_stays_owed_past_the_window_and_leaves_once_stored(node, monkeypatch):
+    add_journal(node.conn, "j-old", "I finished building the garden shed this morning.", at=ago(days=30))
+    node.conn.commit()
+    turn_on(node.conn)
+    assert lane.owed(node.conn, ["journal"], 10) == []  # outside the 7-day window
+    store.defer(node.conn, "journal_entries", "j-old", "model_unavailable:stalled",
+                now=datetime.now(timezone.utc) - timedelta(hours=1))
+    assert lane.owed(node.conn, ["journal"], 10) == [["journal_entries", "j-old"]]
+    monkeypatch.setattr(lane, "_verify", Recorder())
+    assert run_job({"records": [["journal_entries", "j-old"]]})["checked"] == 1
+    assert [c["verdict"] for c in checks(node.conn)] == ["supported"]
+    assert node.conn.execute("SELECT COUNT(*) FROM truth_deferred").fetchone()[0] == 0
+
+
+def test_each_deferral_doubles_the_wait_up_to_the_cap(node):
+    now = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    waits = []
+    for _ in range(8):
+        retry = datetime.fromisoformat(store.defer(node.conn, "journal_entries", "j1", "deadline", now=now))
+        waits.append((retry - now).total_seconds())
+    assert waits[:3] == [store.DEFER_BASE_S, 2 * store.DEFER_BASE_S, 4 * store.DEFER_BASE_S]
+    assert waits[-1] == store.DEFER_MAX_S
+
+
+def test_a_deferral_of_a_removed_record_is_forgotten(node):
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    node.conn.commit()
+    store.defer(node.conn, "journal_entries", "j1", "deadline")
+    store.defer(node.conn, "journal_entries", "j-gone", "deadline")
+    store.forget_records(node.conn)
+    assert [r[0] for r in node.conn.execute("SELECT record_id FROM truth_deferred")] == ["j1"]
+
+
+@pytest.mark.parametrize("reason, machine", [
+    ("deadline", True), ("model_unavailable:stalled", True), ("model_unavailable:load_timeout", True),
+    ("model_unavailable:URLError", True), ("model_unavailable:http_503", True), ("operational:TimeoutError", True),
+    ("model_unavailable:unparseable", False), ("model_unavailable:http_404", False), ("model_unavailable:bad_reply", False),
+    ("model_unavailable:insufficient_credits", False), ("operational:KeyError", False), ("not_checkable:fragment", False),
+    (None, False)])
+def test_which_failures_are_the_machines(reason, machine):
+    assert store.machine_caused(reason) is machine
 
 
 def test_the_real_verify_call_uses_the_owner_engine_with_a_deadline(monkeypatch):
@@ -717,7 +777,7 @@ class ReaderChat:
         return {"category": "meta", "claims": [], "not_checkable_because": ""}
 
 
-@pytest.mark.parametrize("model, expected", [("local", 20.0), ("hosted", 8.0)])
+@pytest.mark.parametrize("model, expected", [("local", lane.LOCAL_READ_TIMEOUT_S), ("hosted", 8.0)])
 def test_the_lanes_read_timeout_follows_its_model_setting(node, monkeypatch, model, expected):
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
     node.conn.commit()
@@ -727,13 +787,13 @@ def test_the_lanes_read_timeout_follows_its_model_setting(node, monkeypatch, mod
     monkeypatch.setattr(lane, "_chat_for", lambda m: SimpleNamespace(name=m, model="test"))
     run_job({"records": [["journal_entries", "j1"]]})
     [request] = recorder.requests
-    assert request.read_timeout_s == expected and request.deadline_s == lane.DEADLINE_S
+    assert request.read_timeout_s == expected and request.deadline_s == max(lane.DEADLINE_S, expected)
     assert lane.read_timeout_for(model) == expected
 
 
 def test_the_lanes_read_timeout_and_source_kind_reach_the_reader(node, monkeypatch):
-    """Through the real verify_owner_claim: the reader call gets the lane's 20 s (not the engine's 8 s) and the
-    prompt for a chat message."""
+    """Through the real verify_owner_claim: the reader call gets the lane's local ceiling (not the engine's 8 s) and
+    the prompt for a chat message."""
     from topos.query import verify_v2
 
     add_message(node.conn, "m1", "Robin says the shed roof was finished on Sunday.")
@@ -744,11 +804,11 @@ def test_the_lanes_read_timeout_and_source_kind_reach_the_reader(node, monkeypat
     out = run_job({"records": [["conversation_messages", "m1"]]})
     assert out["checked"] == 1
     [read] = chat.reads
-    assert 19.0 < read["timeout"] <= 20.0
+    assert lane.LOCAL_READ_TIMEOUT_S - 1.0 < read["timeout"] <= lane.LOCAL_READ_TIMEOUT_S
     assert read["system"] == verify_v2.read_system(True, "message") and read["system"] != verify_v2.READ_SYSTEM_WITH_OTHERS
     [row] = checks(node.conn)
     assert row["verdict"] == "not_checkable" and row["reason"] == "not_checkable:about_the_call_itself"
-    assert row["read_timeout_s"] == 20.0
+    assert row["read_timeout_s"] == lane.LOCAL_READ_TIMEOUT_S
 
 
 def test_each_source_tells_the_reader_its_kind(node, monkeypatch):
@@ -834,7 +894,7 @@ def test_a_row_carries_the_answers_engine_version_when_it_names_one(node, monkey
 
 
 #: What the lane's checks on the local model run with (the label the lane records: the environment may name the model).
-LOCAL = ("local:" + __import__("topos.query.verify_v2_models", fromlist=["x"]).LocalChat().model, "low", 20.0)
+LOCAL = ("local:" + __import__("topos.query.verify_v2_models", fromlist=["x"]).LocalChat().model, "low", lane.LOCAL_READ_TIMEOUT_S)
 
 #: The table as 1.5.19 created it, before attempts / read_timeout_s / checked_at.
 DDL_1519 = """CREATE TABLE truth_checks (check_id TEXT PRIMARY KEY, record_table TEXT NOT NULL, record_id TEXT NOT NULL,
@@ -844,11 +904,11 @@ DDL_1519 = """CREATE TABLE truth_checks (check_id TEXT PRIMARY KEY, record_table
     cited_refs_json TEXT NOT NULL DEFAULT '[]', effort TEXT, model TEXT, latency_ms REAL, created_at TEXT NOT NULL)"""
 
 
-def _unable(conn, record_id="j1", *, model=LOCAL[0], effort="low", read_timeout=20.0, attempts=1, checked_at=None,
-            table="journal_entries", source="journal"):
+def _unable(conn, record_id="j1", *, model=LOCAL[0], effort="low", read_timeout=LOCAL[2], attempts=1, checked_at=None,
+            table="journal_entries", source="journal", reason="model_unavailable:unparseable"):
     """Store an unable row as a check that ran with the given model, effort and reader timeout."""
     store.record_check(conn, lane.check_row({"table": table, "record_id": record_id, "source": source, "owner": True},
-                                            {"verdict": "unable", "reason": "model_unavailable:TimeoutError",
+                                            {"verdict": "unable", "reason": reason,
                                              "category": "did", "claim": None, "timings_ms": {"total": 8500.0}},
                                             model=model, read_timeout_s=read_timeout))
     conn.execute("UPDATE truth_checks SET effort=?, attempts=?, checked_at=COALESCE(?, checked_at) WHERE record_id=?",
@@ -870,6 +930,10 @@ def _hours_ago(hours):
     ({"checked_at": _hours_ago(1)}, None),           # same model, effort and timeout, inside the cooldown
     ({"attempts": 3, "model": "local:some-other-model"}, None),  # the cap holds whatever changed
     ({"attempts": 3, "checked_at": _hours_ago(48)}, None),
+    # A machine-caused row (stored by a build before deferral) is checked again whatever its count.
+    ({"attempts": 3, "reason": "model_unavailable:TimeoutError", "read_timeout": 20.0}, "read_timeout"),
+    ({"attempts": 5, "reason": "deadline", "checked_at": _hours_ago(7)}, "cooldown"),
+    ({"attempts": 3, "reason": "deadline", "checked_at": _hours_ago(1)}, None),
 ])
 def test_an_unable_row_is_due_again_on_each_trigger_and_never_past_the_cap(node, over, trigger):
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
@@ -918,9 +982,9 @@ def test_a_recheck_replaces_the_result_in_place_and_counts_the_attempt(node, mon
     assert after["check_id"] == before["check_id"] and after["week"] == before["week"]
     assert after["created_at"] == before["created_at"] and after["checked_at"] > before["checked_at"]
     assert after["verdict"] == "supported" and after["claim_text"] == "The owner finished the garden shed."
-    assert after["attempts"] == 2 and after["read_timeout_s"] == 20.0 and after["model"] == LOCAL[0]
+    assert after["attempts"] == 2 and after["read_timeout_s"] == LOCAL[2] and after["model"] == LOCAL[0]
     assert (after["engine_version"], after["engine_sha16"]) == ENGINE
-    assert recorder.requests[0].read_timeout_s == 20.0
+    assert recorder.requests[0].read_timeout_s == LOCAL[2]
     assert node.conn.execute("SELECT COUNT(*) FROM truth_checks").fetchone()[0] == 1  # still one row per record
 
 
@@ -929,8 +993,9 @@ def test_a_row_still_unable_after_its_third_check_is_left_alone(node, monkeypatc
     node.conn.commit()
     _unable(node.conn, attempts=2, checked_at=_hours_ago(7))
     turn_on(node.conn)
-    late = {"verdict": "unable", "reason": "deadline", "claim": None, "evidence": [], "timings_ms": {"total": 31000.0}}
-    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": late}))
+    garbled = {"verdict": "unable", "reason": "model_unavailable:unparseable", "claim": None, "evidence": [],
+               "timings_ms": {"total": 31000.0}}
+    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": garbled}))
     assert run_job({"records": [["journal_entries", "j1"]]})["rechecked"] == 1
     [row] = checks(node.conn)
     assert row["verdict"] == "unable" and row["attempts"] == store.MAX_ATTEMPTS == 3
@@ -1013,12 +1078,12 @@ def test_a_recheck_that_lost_a_race_stores_nothing(node):
     node.conn.commit()
     _unable(node.conn, attempts=2)
     row = lane.check_row({"table": "journal_entries", "record_id": "j1", "source": "journal", "owner": True}, supported(),
-                         model=LOCAL[0], read_timeout_s=20.0)
+                         model=LOCAL[0], read_timeout_s=LOCAL[2])
     assert store.recheck(node.conn, row, 2) is None  # the row has two checks already: attempt 2 was someone else's
     assert store.recheck(node.conn, row, 3)
     assert store.recheck(node.conn, row, 3) is None  # no longer unable
     with pytest.raises(store.TruthRequestError):
-        store.recheck(node.conn, row, 4)
+        store.recheck(node.conn, row, 1)
 
 
 # --- Calibrate step 1: the owner's own claims only --------------------------------------------------------------------
@@ -1134,8 +1199,8 @@ def test_a_full_lane_run_with_no_owner_answer_writes_no_label_dismissal_skip_or_
     node.conn.commit()
     turn_on(node.conn)
     objects_before = node.conn.execute("SELECT * FROM signal_objects ORDER BY object_id").fetchall()
-    late = {"verdict": "unable", "reason": "deadline", "claim": {"text": "The owner painted the shed doors."}, "evidence": [],
-            "timings_ms": {"total": 31000.0}}
+    late = {"verdict": "unable", "reason": "model_unavailable:unparseable", "claim": {"text": "The owner painted the shed doors."},
+            "evidence": [], "timings_ms": {"total": 31000.0}}
     monkeypatch.setattr(lane, "_verify", Recorder({"I painted both shed doors a deep blue today.": late}))
     assert run_job({"records": [["journal_entries", "j1"], ["journal_entries", "j2"]]})["checked"] == 2
     first = {c["record_id"]: (c["verdict"], c["cited_refs_json"]) for c in checks(node.conn)}

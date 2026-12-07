@@ -7,17 +7,24 @@ Pill key is configured:
 
 - ``HostedChat``: Red Pill (Topos Secure) with the node's own ``red_pill_api_key`` / ``red_pill_api_base``,
   behind the same hosted-model wallet check as the enrichment adapter. Schema-constrained JSON output.
-- ``LocalChat``: the local Ollama server, schema-constrained via ``format``.
+- ``LocalChat``: the local Ollama server, schema-constrained via ``format``. The reply is streamed, so the call is
+  judged by progress, not by its total time: once sent, it waits for a first token as long as this host's measured
+  speed says a load and the prompt need (``local_serving.first_token_limit``), then fails only when tokens stop
+  (``local_serving.stall_limit``). The caller's timeout stays an outer ceiling. ``load_timeout`` and ``stalled`` say
+  which limit ended it.
 
 Each call returns the parsed JSON object and adds token usage to a ``Usage``. Any transport, HTTP, parse or wallet
 failure raises ``ModelUnavailable``; the pipeline turns that into a refusal, never a guess.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -73,6 +80,72 @@ def _post_json(url: str, body: Dict[str, Any], headers: Dict[str, str], timeout:
         raise ModelUnavailable(f"http_{exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise ModelUnavailable(type(exc).__name__) from None
+
+
+def _stream_chat(url: str, body: Dict[str, Any], *, ceiling: float, first_token_s: float, stall_s: float) -> Dict[str, Any]:
+    """POST a streaming Ollama /api/chat and return its reply as the non-streaming call would (``message.content`` and
+    the final chunk's counters). Waits up to ``first_token_s`` for the first chunk (the host loads the model and reads
+    the prompt first), then up to ``stall_s`` between chunks, and never past ``ceiling`` in all. Raises
+    ``ModelUnavailable``: ``load_timeout`` (nothing within ``first_token_s``), ``stalled`` (a gap of ``stall_s``),
+    ``TimeoutError`` (the ceiling), ``URLError`` (no host), ``http_<code>``, ``stream_error`` (the host reported an
+    error mid-reply), or the transport error's class name."""
+    if ceiling <= 0:
+        raise ModelUnavailable("deadline")
+    started = time.monotonic()
+    parts = urllib.parse.urlsplit(url)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    first_wait = max(0.05, min(first_token_s, ceiling))
+    conn = kind(parts.hostname or "127.0.0.1", parts.port, timeout=first_wait)
+    got_first = False
+    try:
+        try:
+            conn.request("POST", parts.path or "/", body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        except (ConnectionRefusedError, socket.gaierror):
+            raise ModelUnavailable("URLError") from None
+        sock = conn.sock
+        resp = conn.getresponse()  # the host answers its headers once the model is loaded
+        if resp.status >= 400:
+            raise ModelUnavailable(f"http_{resp.status}")
+        content, final = [], None
+        while True:
+            spent = time.monotonic() - started
+            if spent >= ceiling:
+                raise ModelUnavailable("TimeoutError")
+            wait = stall_s if got_first else first_token_s - spent
+            if wait <= 0:
+                raise ModelUnavailable("load_timeout")
+            if sock is not None:
+                sock.settimeout(max(0.05, min(wait, ceiling - spent)))
+            line = resp.readline()
+            if not line:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            chunk = json.loads(line)
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                raise ModelUnavailable("stream_error")
+            got_first = True
+            piece = (chunk.get("message") or {}).get("content") if isinstance(chunk.get("message"), dict) else None
+            if piece:
+                content.append(str(piece))
+            if chunk.get("done"):
+                final = chunk
+                break
+        if final is None:
+            raise ModelUnavailable("IncompleteRead")
+        return {**final, "message": {"role": "assistant", "content": "".join(content)}}
+    except (socket.timeout, TimeoutError):
+        spent = time.monotonic() - started
+        if spent >= ceiling - 0.05:
+            raise ModelUnavailable("TimeoutError") from None
+        raise ModelUnavailable("stalled" if got_first else "load_timeout") from None
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        raise ModelUnavailable(type(exc).__name__) from None
+    finally:
+        conn.close()
 
 
 def _parse(content: Any) -> Dict[str, Any]:
@@ -189,19 +262,24 @@ class LocalChat:
         from ..permissions_v2 import answer_gate
 
         answer_gate.yield_if_background()
-        body = {"model": self.model, "stream": False, "format": dict(schema), "think": False,
+        body = {"model": self.model, "stream": True, "format": dict(schema), "think": False,
                 "options": {"temperature": 0, "seed": SEED},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         cap = getattr(schema, "max_tokens", None)
         if cap:
             body["options"]["num_predict"] = int(cap)
-        # Held by the node at most what is left of the deadline, and the time held comes off the request's own.
+        # Held by the node at most what is left of the deadline, and the time held comes off the request's own. Once
+        # sent, the limits are this host's own: a load and the prompt at its measured speed, then progress.
         started = time.monotonic()
+        first_token_s = local_serving.first_token_limit(self.model, local_serving.prompt_tokens(body))
+        stall_s = local_serving.stall_limit(self.model)
         try:
             with local_serving.request(body, limit=timeout) as body:
-                reply = _post_json(self._base + "/api/chat", body, {}, timeout - (time.monotonic() - started))
+                reply = _stream_chat(self._base + "/api/chat", body, ceiling=timeout - (time.monotonic() - started),
+                                     first_token_s=first_token_s, stall_s=stall_s)
         except local_serving.HoldExpired:  # the node held it until the deadline and sent nothing
             raise ModelUnavailable("deadline") from None
+        local_serving.record_speed(self.model, reply)
         usage.add(reply.get("prompt_eval_count"), reply.get("eval_count"))
         try:
             return _parse(reply["message"]["content"])

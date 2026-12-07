@@ -476,11 +476,11 @@ def test_local_caps_the_reply_the_same_way(monkeypatch):
 
     sent = []
 
-    def fake_post(url, body, headers, timeout):
+    def fake_stream(url, body, *, ceiling, first_token_s, stall_s):
         sent.append(body)
         return {"message": {"content": '{"shows": []}'}, "prompt_eval_count": 5, "eval_count": 4}
 
-    monkeypatch.setattr(m, "_post_json", fake_post)
+    monkeypatch.setattr(m, "_stream_chat", fake_stream)
     chat = m.LocalChat(model="qwen-test", base_url="http://127.0.0.1:1")
     assert chat("s", "u", v2.LIST_SCHEMA, 5.0, m.Usage()) == {"shows": []}
     assert sent[-1]["options"]["num_predict"] == 64 and sent[-1]["format"] == dict(v2.LIST_SCHEMA)
@@ -1091,6 +1091,16 @@ def test_lean_read_asks_for_no_more_claims_than_the_effort_checks(monkeypatch):
     # Only the claim count differs from the full schema.
     assert {**low, "properties": {**low["properties"], "claims": None}} == {**v2.READ_SCHEMA, "properties": {**v2.READ_SCHEMA["properties"], "claims": None}}
     assert low["properties"]["claims"]["items"] == v2.READ_SCHEMA["properties"]["claims"]["items"]
+
+
+def test_lean_read_is_on_and_the_readers_reply_is_capped_for_the_claims_it_allows(monkeypatch):
+    """7 Dec 2026: the lane checks one claim at effort low, and a reader asked for three wrote two thirds of its reply
+    for claims nobody checks. The cap ends a degenerate stream as unparseable instead of running on."""
+    assert v2.LEAN_READ is True
+    [low] = _reader_schemas(monkeypatch, True, effort="low")
+    assert low.max_tokens == v2.READ_TOKENS_BASE + v2.READ_TOKENS_PER_CLAIM * 1
+    assert v2.READ_SCHEMA.max_tokens == v2.READ_SCHEMA_WITH_OTHERS.max_tokens == v2.READ_TOKENS_BASE + v2.READ_TOKENS_PER_CLAIM * 3
+    assert low.max_tokens > 2 * 137  # the longest measured reading per claim (the 9B, 7 Dec 2026)
 
 
 def test_lean_read_keeps_the_answer_for_a_one_claim_reply(monkeypatch):
