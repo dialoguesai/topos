@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import click
@@ -133,7 +134,26 @@ def _load_env_file(env_path: Path) -> None:
             os.environ[key] = value
 
 
-def _save_topos_key(topos_key: str, env_path: Path = USER_ENV_PATH) -> Path:
+def _replace_private_text(path: Path, contents: str) -> None:
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as target:
+            pending = Path(target.name)
+            target.write(contents)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(pending, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def _save_topos_key(topos_key: str, env_path: Path = USER_ENV_PATH, *, atomic: bool = False) -> Path:
     env_path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     if env_path.exists():
@@ -154,7 +174,11 @@ def _save_topos_key(topos_key: str, env_path: Path = USER_ENV_PATH) -> Path:
             new_lines.append("")
         new_lines.append(f"TOPOS_KEY={topos_key}")
 
-    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    contents = "\n".join(new_lines) + "\n"
+    if atomic:
+        _replace_private_text(env_path, contents)
+        return env_path
+    env_path.write_text(contents, encoding="utf-8")
     try:
         env_path.chmod(0o600)
     except OSError:
@@ -389,7 +413,7 @@ def main(
         # These commands import Settings outside the server startup path. Load
         # the existing install's configuration first, without prompting for or
         # exposing a key. Pair must also work on a machine with no key yet.
-        if ctx.invoked_subcommand in {"agents", "pair", "mcp", "status", "doctor", "setup", "start", "truth"}:
+        if ctx.invoked_subcommand in {"agents", "pair", "mcp", "status", "doctor", "setup", "start", "truth", "verify-device"}:
             env_path = _user_env_path()
             warning = _apply_env_file_key_policy(env_path)
             if warning:
@@ -786,6 +810,7 @@ from topos.cli.sources_cmd import sources_group  # noqa: E402
 from topos.cli.status_cmd import doctor_command, status_command  # noqa: E402
 from topos.mcp_server import mcp_command  # noqa: E402
 from topos.cli.pair_cmd import pair_command  # noqa: E402
+from topos.cli.verify_device_cmd import verify_device_command  # noqa: E402
 from topos.cli.service_cmd import service_group  # noqa: E402
 from topos.cli.setup_cmd import setup_command  # noqa: E402
 from topos.cli.truth_cmd import truth_group  # noqa: E402
@@ -803,6 +828,7 @@ main.add_command(doctor_command)
 main.add_command(mcp_command)
 main.add_command(start_command)
 main.add_command(pair_command)
+main.add_command(verify_device_command)
 main.add_command(service_group)
 main.add_command(setup_command)
 main.add_command(truth_group)
