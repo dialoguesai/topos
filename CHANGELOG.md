@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.66] — 2026-12-07
+
 ### Changed
 - **The claim lane judges a local model by progress, not by a fixed timeout, and a timeout never loses work.** `[C]`
   The lane's local reader cap was 20 s, sized on one machine. On another it timed out most checks: a warm reader

@@ -1627,6 +1627,14 @@
       ]
     },
     {
+      "version": "1.5.66",
+      "summary": "Release 1.5.66.",
+      "steps": [],
+      "notes": [
+        "The claim lane judges a local model by progress instead of a fixed timeout. No migration and no upgrade step. Data impact: the lane adds a `truth_deferred` table on first use. Checks the machine could not finish are deferred instead of stored as unable, and rows earlier builds stored as timeouts are checked again past the three-attempt cap, including rows older than the 7-day window, so stored verdicts can change on their next check. Background requests to a second local model may wait up to 120 s for the first model's turn; TOPOS_LOCAL_MODEL_BATCH_S=0 turns that off."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
