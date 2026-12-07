@@ -495,7 +495,7 @@ def test_sharded_judge_labels_every_record_across_parallel_calls(monkeypatch):
 
     class Recording(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system == v2.LABEL_SYSTEM:
+            if system in (v2.LABEL_SYSTEM, v2.LABEL_SYSTEM_CONTRA):
                 seen.append([l.split("]")[0][1:] for l in user.splitlines() if l.startswith("[")])
             return super().__call__(system, user, schema, timeout, usage)
 
@@ -564,7 +564,7 @@ def test_the_judge_sees_a_grounded_fact_as_the_nodes_own():
 
     class Recording(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system == v2.LABEL_SYSTEM:
+            if system in (v2.LABEL_SYSTEM, v2.LABEL_SYSTEM_CONTRA):
                 seen.append(user)
             return super().__call__(system, user, schema, timeout, usage)
 
@@ -1283,7 +1283,14 @@ class ContraChat(FakeChat):
         return super().__call__(system, user, schema, timeout, usage)
 
 
+def test_trust_first_opens_contradictions_in_every_category():
+    """protects: the owner's 4 Dec 2026 rule, "assume trust first, then report when things contradict": with the
+    owner's earlier claims as evidence, every category must be able to come back contradicted."""
+    assert v2.TRUST_FIRST and v2.CONTRADICTION_CATEGORIES == frozenset(v2.CATEGORIES)
+
+
 def test_contradictions_are_asked_for_only_in_an_opted_in_category(monkeypatch):
+    monkeypatch.setattr(v2, "CONTRADICTION_CATEGORIES", frozenset())
     chat = ContraChat({1: "contradicts"})
     out = run([rec(1, "authored")], chat)
     assert out["verdict"] == "no_evidence" and all(s == v2.LABEL_SYSTEM for s in chat.systems)
@@ -1408,3 +1415,76 @@ def test_failed_judge_keeps_elapsed_stage_time():
     assert out["verdict"] == "unable"
     assert "judge" in out["timings_ms"]
     assert 0 <= out["timings_ms"]["judge"] <= out["timings_ms"]["total"]
+
+
+# --- TRUST_FIRST: the owner's earlier claims are evidence (owner, 4 Dec 2026) --------------------------------------------
+def _claim_row(n, text, said="2026-10-06T09:00:00+00:00", ref=None):
+    table, _, record_id = (ref or f"conversation_messages:m{n}").partition(":")
+    return (f"chk{n}", text, said, table, record_id)
+
+
+def test_an_earlier_owner_claim_sharing_the_claims_words_is_evidence():
+    """protects: a claim the owner made once backs the same or a similar claim next time ("trust first"), as the
+    owner's own word; one made later, the claim's own record, or one sharing too little is not evidence."""
+    c = claim(text="The owner restyled the pinwheel sidebar.", names=["pinwheel"])
+    rows = [_claim_row(1, "The owner restyled the pinwheel sidebar last month."),
+            _claim_row(2, "The owner walked the dog."),                                         # nothing shared
+            _claim_row(3, "The owner restyled the pinwheel sidebar.", said="2026-10-09T10:00:00+00:00"),  # after the claim
+            _claim_row(4, "The owner restyled the pinwheel sidebar.", ref="conversation_messages:m9"),    # its own record
+            _claim_row(5, "Pinwheel sidebar redone.", said="2026-10-05T09:00:00+00:00")]
+    got = v2.owner_claim_evidence(rows, c, LATER, source_ref="conversation_messages:m9")
+    assert [r["record_id"] for r in got] == ["chk1", "chk5"]
+    assert all(r["table"] == "truth_checks" and r["role"] == "authored" and r["lane"] == v2.OWNER_CLAIM_LANE for r in got)
+    assert got[0]["text"] == "The owner said this earlier, taken as true: The owner restyled the pinwheel sidebar last month."
+
+
+def test_the_owners_earlier_claim_is_not_dropped_as_a_quote():
+    """The quoting guard drops a record that repeats the sentence; the owner's earlier claim repeats it by nature."""
+    c = claim()
+    earlier = v2.owner_claim_evidence([_claim_row(1, SENTENCE)], c, LATER)
+    shown, dropped = v2.select_evidence(earlier + [rec(2, "observed", text=SENTENCE)], SENTENCE, c, LATER)
+    assert [e["ref"] for e in shown] == ["truth_checks:chk1"] and dropped["quoting"] == 1
+
+
+def test_only_earlier_claims_that_still_stand_are_read():
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE truth_checks (check_id TEXT, record_table TEXT, record_id TEXT, speaker_kind TEXT, claim_text TEXT,"
+                 " verdict TEXT, contradicted INTEGER, said_at TEXT, created_at TEXT)")
+    conn.execute("CREATE TABLE truth_labels (check_id TEXT, label TEXT)")
+    conn.execute("CREATE TABLE truth_dismissals (check_id TEXT)")
+    rows = [("ok", "owner", "I fixed the pinwheel.", "no_evidence", None), ("backed", "owner", "I fixed the pinwheel.", "supported", None),
+            ("theirs", "contact", "I fixed the pinwheel.", "no_evidence", None), ("against", "owner", "I fixed it.", "no_evidence", 1),
+            ("false", "owner", "I fixed it.", "supported", None), ("dismissed", "owner", "I fixed it.", "no_evidence", None),
+            ("unable", "owner", "I fixed it.", "unable", None), ("empty", "owner", " ", "no_evidence", None)]
+    conn.executemany("INSERT INTO truth_checks VALUES (?, 'conversation_messages', ?, ?, ?, ?, ?, '2026-10-06', '2026-10-06')",
+                     [(i, i, k, t, v, c) for i, k, t, v, c in rows])
+    conn.execute("INSERT INTO truth_labels VALUES ('false', 'false'), ('backed', 'true')")
+    conn.execute("INSERT INTO truth_dismissals VALUES ('dismissed')")
+    assert sorted(r[0] for r in v2.owner_claims(conn)) == ["backed", "ok"]
+    assert v2.owner_claims(None) == [] and v2.owner_claims(sqlite3.connect(":memory:")) == []
+
+
+def test_a_later_claim_is_backed_by_the_owners_earlier_one_through_the_engine(monkeypatch):
+    class NoRecords:
+        def __init__(self, conn):
+            pass
+
+        def gather(self, *args):
+            return [], {"candidates": 0}
+
+    monkeypatch.setattr(v2, "NodeEvidence", NoRecords)
+    monkeypatch.setattr(v2, "owner_claims", lambda conn: [_claim_row(1, "The owner restyled the pinwheel sidebar.")])
+
+    async def gather_in_worker(fn):
+        return fn(object())
+
+    request = v2.ClaimRequest(statement=SENTENCE, said_at="2026-10-07T19:47:36-05:00")
+    out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
+                                            gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
+    assert out["verdict"] == "supported" and out["evidence"][0]["ref"] == "truth_checks:chk1"
+    monkeypatch.setattr(v2, "TRUST_FIRST", False)
+    out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
+                                            gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
+    assert out["verdict"] == "no_evidence"

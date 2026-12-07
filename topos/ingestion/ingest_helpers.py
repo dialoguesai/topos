@@ -689,6 +689,7 @@ def _ingest_ui_payload_direct_db(
         [normalized],
         dataset_id=dataset_id,
         sync_batch_id=sync_batch_id,
+        parser_cls=parser_cls,
         writer_class=writer_class,
         writer_app_id=writer_app_id,
         writer_dataset_id=writer_dataset_id,
