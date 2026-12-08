@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.67] — 2026-12-07
+
 ### Added
 - **An app can take back records it sent (`app_ingest` `retract`).** `[D]` A transcript app that sends a preview
   line by line while recording, then the finished turns under other ids after Stop, had no way to remove the

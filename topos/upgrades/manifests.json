@@ -1635,6 +1635,14 @@
       ]
     },
     {
+      "version": "1.5.67",
+      "summary": "Release 1.5.67.",
+      "steps": [],
+      "notes": [
+        "An app can take back records it sent (`app_ingest` `retract`). No migration and no upgrade step. Data impact: when an app sends `retract`, the node deletes the named rows with full lineage (the stored row, its raw copy and what was derived from it), as the Data Explorer delete does. Only rows of the app's own source in the write's dataset, leaf rows only, and never a row the owner holds unless the app writes as the owner's own app. Nothing is deleted unless an app sends the field; older apps are unaffected."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
