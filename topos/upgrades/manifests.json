@@ -1643,6 +1643,14 @@
       ]
     },
     {
+      "version": "1.5.68",
+      "summary": "Release 1.5.68.",
+      "steps": [],
+      "notes": [
+        "The owner's live claim check (`verify_claim_owner`) waits for a local model by progress instead of giving up at 30 s, and a local model answers in fewer tokens. No migration and no upgrade step. Data impact: none on stored rows. The door now accepts `deadline_s` up to 1800 s; a hosted model is still held to 30 s. Two engine files change, so the engine stamp (`engine_sha16`) on checks stored from now on differs from earlier ones; no re-check is triggered by that. A check a caller abandons still runs to its ceiling on the node."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
