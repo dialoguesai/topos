@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.68] — 2026-12-09
+
 ### Changed
 - **The owner's live claim check waits for a local model by progress, not for 30 seconds.** `[C]` The owner door
   (`verify_claim_owner`, the Fun Camera's truth mirror) refused any `deadline_s` above 30 and gave up at that
