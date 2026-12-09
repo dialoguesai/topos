@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .truth_checks import instant, occurrence_refs
 from .verify_v2_models import ModelUnavailable, OutputSchema, Usage
@@ -375,6 +375,14 @@ def _read_system(about_others: bool, source_kind: str, polarity: bool = False, i
     return system
 
 
+#: Added to the reader's prompt for a model that asks for it (``one_line_json`` on the chat callable; the local model
+#: does). Under a JSON grammar the local 27B laid its reply out over several indented lines: about a third of its
+#: characters were spaces and line breaks, each written at about 9 tokens a second. With this line the reply went
+#: from 126 tokens to 69 at the median and the reader stage from 13.3 s to 8.0 s, with the same six verdicts (the
+#: owner's host, 8 Dec 2026, three true claims and three false). The line goes last, so the prompt before it stays
+#: the one the host has cached. The hosted model's prompt is unchanged.
+ONE_LINE_JSON = "\nWrite the JSON on one line, with no spaces or line breaks between its parts."
+
 READ_SYSTEM = read_system(False, "spoken", polarity=False, intentions=False)
 READ_SYSTEM_WITH_OTHERS = read_system(True, "spoken", polarity=False, intentions=False)
 
@@ -482,6 +490,28 @@ LIST_SCHEMA = OutputSchema({"type": "object", "properties": {"shows": {"type": "
 #: the reply length is the judge stage's latency. The list is the looser judge: on the owner's development rows it
 #: supported 3 more "no" rows of 27 (a "related" outlet in the reply did not help), so labels stay the default.
 JUDGE_OUTPUT = "labels"
+#: "keyed": the same answer as "labels" (a label for EVERY excerpt, so the "related" outlet stays) written as one
+#: object, each excerpt number a key and its label the value, in the order the excerpts are shown. A model that
+#: answers this way says so itself (``judge_output`` on the chat callable; the local model does,
+#: ``verify_v2_models.LocalChat``). Measured on the owner's host on 8 Dec 2026 with the picked local 27B, six claims
+#: (three true, three false), ten excerpts each: the reply went from 158 tokens to 70 at the median, writing it from
+#: 15.9 s to 6.6 s and the judge stage from 26 s to 18 s (the rest is reading about 1,000 prompt tokens, 11 s), with
+#: the same six verdicts in each of three runs. Not measured on the hosted model, which keeps ``JUDGE_OUTPUT``.
+KEYED_RETURN = "Return one JSON object on one line: each excerpt number as a key, its label as the value."
+_LABELS_RETURN = "Return one label per excerpt number."
+
+
+def keyed_schema(numbers: Sequence[str], contra: bool = False) -> Dict[str, Any]:
+    """The "keyed" judge reply for these excerpt numbers, in this order: every number required, each a label."""
+    labels = (LABEL_SCHEMA_CONTRA if contra else LABEL_SCHEMA)["properties"]["labels"]["items"]["properties"]["label"]["enum"]
+    return {"type": "object", "properties": {n: {"type": "string", "enum": list(labels)} for n in numbers}, "required": list(numbers)}
+
+
+def labels_from_keyed(reply: Any, numbers: Sequence[str]) -> Dict[str, Any]:
+    """A "keyed" reply in the "labels" shape, for the numbers asked about only. A number the reply leaves out, or a
+    reply that is not an object, labels nothing: an excerpt with no label never counts."""
+    given = reply if isinstance(reply, dict) else {}
+    return {"labels": [{"n": int(n), "label": given[n]} for n in numbers if isinstance(given.get(n), str)]}
 #: Excerpts per judge call. With a value, each call labels that many and all the calls (both orders) run in parallel,
 #: so the reply length per call, and the judge stage's latency, shrinks with it. None: all excerpts in one call.
 JUDGE_SHARD: Optional[int] = None
@@ -804,7 +834,7 @@ def read_claims(req: ClaimRequest, chat: Callable, usage: Usage, timeout: float)
                       for t in req.context[-6:]) or "(none)"
     user = (f"Conversation date: {said_day(req.said_at).isoformat()}\nSaid by: {req.speaker}\n\n"
             f"Earlier turns:\n{turns}\n\nWhat was said: {req.statement.strip()}")
-    system = read_system(bool(req.about_others), req.source_kind)
+    system = read_system(bool(req.about_others), req.source_kind) + (ONE_LINE_JSON if getattr(chat, "one_line_json", False) else "")
     out = chat(system, user, read_schema_for(req), timeout, usage)
     category = out.get("category") if out.get("category") in CATEGORIES else "did"
     why = out.get("not_checkable_because") if out.get("not_checkable_because") in WHY_NOT else None
@@ -1165,10 +1195,14 @@ def judge(claim: Claim, evidence, chat, usage: Usage, timeout: float, orders: in
             "contra_cites": sorted(set().union(*(r.get("contra_cites") or [] for r in results)))}
 
 
-def judge_prompt(contra: bool = False) -> Tuple[str, Dict[str, Any]]:
-    if JUDGE_OUTPUT == "list":
+def judge_prompt(contra: bool = False, output: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+    """The judge's system prompt and reply schema for an answer shape (default: ``JUDGE_OUTPUT``). The "keyed" schema
+    depends on the excerpts of each call (``keyed_schema``); the one returned here is the "labels" one it is read as."""
+    output = output or JUDGE_OUTPUT
+    if output == "list":
         return LIST_SYSTEM, LIST_SCHEMA  # the list shape has no contradiction answer
-    return (LABEL_SYSTEM_CONTRA, LABEL_SCHEMA_CONTRA) if contra else (LABEL_SYSTEM, LABEL_SCHEMA)
+    system, schema = (LABEL_SYSTEM_CONTRA, LABEL_SCHEMA_CONTRA) if contra else (LABEL_SYSTEM, LABEL_SCHEMA)
+    return (system.replace(_LABELS_RETURN, KEYED_RETURN) if output == "keyed" else system), schema
 
 
 def contradicts_in(reply: Dict[str, Any]) -> set:
@@ -1197,7 +1231,8 @@ def apply_rules(claim: Claim, by_n: Dict[int, Dict[str, Any]], agreed) -> Tuple[
 
 def _judge_one(claim: Claim, evidence, chat: Callable, usage: Usage, timeout: float, orders: int = 2,
                tiebreak: Optional[bool] = None, contra: bool = False) -> Dict[str, Any]:
-    system, schema = judge_prompt(contra)
+    output = getattr(chat, "judge_output", None) or JUDGE_OUTPUT
+    system, schema = judge_prompt(contra, output)
     tiebreak = TIEBREAK if tiebreak is None else tiebreak
     when = f"{claim.date_from} to {claim.date_to}" if claim.date_from else "not stated"
     about = "someone other than the owner" if claim.subject == "someone_else" else "the owner"
@@ -1207,12 +1242,18 @@ def _judge_one(claim: Claim, evidence, chat: Callable, usage: Usage, timeout: fl
             return f"[{e['n']}] fact from {e.get('context') or 'a record'}, {e['date'] or 'undated'}, derived from a record {ROLE_TEXT[e['role']]}: {e['snippet']}"
         return (f"[{e['n']}] {e['source']}" + (f" (session: {e['context']})" if e.get("context") else "")
                 + f", {e['date'] or 'undated'}, {ROLE_TEXT[e['role']]}: {e['snippet']}")
+    def ask(excerpts, limit):
+        user = head + "\n".join(line(e) for e in excerpts)
+        if output != "keyed":
+            return chat(system, user, schema, limit, usage)
+        numbers = [str(e["n"]) for e in excerpts]  # the keys in the order shown, so each order is answered in its own
+        return labels_from_keyed(chat(system, user, keyed_schema(numbers, contra), limit, usage), numbers)
     size = JUDGE_SHARD if JUDGE_SHARD and JUDGE_SHARD > 0 else len(evidence)
     shards = [evidence[i:i + size] for i in range(0, len(evidence), size)]
     ends = time.perf_counter() + timeout
     with ThreadPoolExecutor(max_workers=2 * len(shards)) as pool:  # every call in parallel: the judge takes one call's time
-        forward = [pool.submit(chat, system, head + "\n".join(line(e) for e in s), schema, timeout, usage) for s in shards]
-        backward = [pool.submit(chat, system, head + "\n".join(line(e) for e in reversed(s)), schema, timeout, usage) for s in shards] if orders > 1 else []
+        forward = [pool.submit(ask, s, timeout) for s in shards]
+        backward = [pool.submit(ask, list(reversed(s)), timeout) for s in shards] if orders > 1 else []
         replies_f, replies_b = [f.result() for f in forward], [f.result() for f in backward]
         first = set().union(*(shows_in(x) for x in replies_f))
         second = set().union(*(shows_in(x) for x in replies_b)) if orders > 1 else set(first)
@@ -1226,7 +1267,7 @@ def _judge_one(claim: Claim, evidence, chat: Callable, usage: Usage, timeout: fl
     if tiebreak and split and ends - time.perf_counter() > 1.0:
         def alone(n):  # the record on its own, so its place in a list cannot decide it
             try:
-                return 1 in shows(chat(system, head + line({**by_n[n], "n": 1}), schema, ends - time.perf_counter(), usage))
+                return 1 in shows(ask([{**by_n[n], "n": 1}], ends - time.perf_counter()))
             except ModelUnavailable:  # no third opinion: the record stays split, which never counts
                 return False
         with ThreadPoolExecutor(max_workers=min(4, len(split))) as pool:

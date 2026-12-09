@@ -225,6 +225,11 @@ class LocalChat:
     """Local Ollama /api/chat with the schema as ``format``."""
 
     name = "local"
+    #: How this model answers the judge's question (``verify_v2.JUDGE_OUTPUT``): one short object, a label per excerpt
+    #: number. A local model writes slowly enough that the reply's length is most of the judge stage.
+    judge_output = "keyed"
+    #: The reader is asked for its JSON on one line (``verify_v2.ONE_LINE_JSON``), for the same reason.
+    one_line_json = True
 
     def __init__(self, model: Optional[str] = None, base_url: Optional[str] = None):
         self.model = model or os.environ.get("TOPOS_VERIFY_V2_LOCAL_MODEL") or DEFAULT_LOCAL_MODEL

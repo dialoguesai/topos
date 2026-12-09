@@ -1039,9 +1039,60 @@ def test_usage_rows_go_one_at_a_time_in_answer_order(held_usage_row):
     assert [row[1] for row in _usage(held_usage_row.node.conn)] == ["first", "second"]
 
 
+def _held_to(monkeypatch, chat, check):
+    """The deadline and reader cap the engine is given for ``check`` when the owner's pick answers with ``chat``."""
+    from topos.query import verify_v2, verify_v2_models
+
+    seen = {}
+
+    async def answer(request, **kwargs):
+        seen.update(deadline_s=request.deadline_s, read_timeout_s=request.read_timeout_s, chat=kwargs.get("chat"))
+        return {"verdict": "no_evidence", "reason": "no_record_shows_it"}
+
+    monkeypatch.setattr(verify_v2, "verify_owner_claim", answer)
+    monkeypatch.setattr(verify_v2_models, "chat_for_setting", lambda *a, **k: chat)
+    assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", check)["status"] == "ok"
+    assert seen.pop("chat") is chat  # the model the wait was fitted to is the one that reads
+    return seen
+
+
+def test_a_local_model_at_the_owner_door_is_held_to_the_callers_ceiling_not_to_thirty_seconds(owner_door, monkeypatch):
+    """A local check is judged by progress (LocalChat), so the door's own cap is a ceiling the caller sets. At 30 s
+    every check on a host where one warm call to the picked model took 32 to 48 s ended ``unable``. With no reader
+    cap from the caller the reader may use the whole ceiling, as on the inbound lane; a cap the caller did set is
+    kept."""
+    from topos.query import verify_v2
+    from topos.query.verify_v2_models import LocalChat
+
+    local = LocalChat(model="some-local-model")
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 600}) == {"deadline_s": 600.0, "read_timeout_s": 600.0}
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 1800}) == {"deadline_s": 1800.0, "read_timeout_s": 1800.0}
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 600, "read_timeout_s": 45}) == {
+        "deadline_s": 600.0, "read_timeout_s": 45.0}
+    # A caller that still asks for 30 s gets 30 s: the ceiling is the caller's, the door only stopped lowering it.
+    assert _held_to(monkeypatch, local, OWNER_CHECK) == {"deadline_s": 30.0, "read_timeout_s": 30.0}
+    assert verify_v2.READ_TIMEOUT_S < 30.0
+
+
+def test_a_hosted_model_at_the_owner_door_keeps_the_thirty_second_bound_whatever_the_caller_asks(owner_door, monkeypatch):
+    """The caller cannot know which side the owner picked, so a long ceiling is accepted and then fitted: a hosted
+    check answers or gives up inside 30 s as before, and its reader cap stays inside that."""
+    from topos.query import verify_v2
+    from topos.query.verify_v2_models import HostedChat
+
+    hosted = HostedChat(model="some-hosted-model", api_key="k")
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 600}) == {
+        "deadline_s": 30.0, "read_timeout_s": verify_v2.READ_TIMEOUT_S}
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 600, "read_timeout_s": 120}) == {
+        "deadline_s": 30.0, "read_timeout_s": 30.0}
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 12, "read_timeout_s": 5}) == {
+        "deadline_s": 12.0, "read_timeout_s": 5.0}
+
+
 def test_an_owner_door_check_refused_invalid_or_failed_writes_no_row(owner_door):
     assert _as(Principal(CP_RELAY, "cp_relay"), "verify_claim_owner", OWNER_CHECK)["error"] == "owner_mode_required"
-    for bad in ({**OWNER_CHECK, "caller_app_id": 7}, {**OWNER_CHECK, "deadline_s": 31}, {"caller_app_id": "dev-transcripts"}):
+    for bad in ({**OWNER_CHECK, "caller_app_id": 7}, {**OWNER_CHECK, "deadline_s": 1801}, {**OWNER_CHECK, "deadline_s": 0.1},
+                {**OWNER_CHECK, "deadline_s": 60, "read_timeout_s": 61}, {"caller_app_id": "dev-transcripts"}):
         assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", bad)["error"] == "invalid_truth_request"
     owner_door.verdict["raise"] = True
     assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", OWNER_CHECK)["error"] == "verification_unavailable"

@@ -190,7 +190,10 @@ def test_truth_door_admits_owner_only(cls, channel, admitted, monkeypatch):
       "speaker": "owner", "effort": "high", "deadline_s": 8}, True),
     ({"statement": 3}, False),
     ({"statement": SENTENCE, "effort": "max"}, False),
-    ({"statement": SENTENCE, "deadline_s": 60}, False),
+    ({"statement": SENTENCE, "deadline_s": 60}, True),                            # a ceiling; fitted to the model later
+    ({"statement": SENTENCE, "deadline_s": 1800}, True),
+    ({"statement": SENTENCE, "deadline_s": 1801}, False),
+    ({"statement": SENTENCE, "deadline_s": 600, "read_timeout_s": 600}, True),
     ({"statement": SENTENCE, "deadline_s": True}, False),
     ({"statement": SENTENCE, "about_others": True}, True),
     ({"statement": SENTENCE, "about_others": "yes"}, False),
@@ -442,6 +445,82 @@ def test_the_list_judge_counts_only_the_numbers_both_calls_name(monkeypatch):
     out = run([rec(1, "authored"), rec(2, "authored")], ListChat(read_reply(), {1: "shows", 2: "related"}))
     assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1]
     assert out["usage"]["model_calls"] == 3
+
+
+class KeyedChat(FakeChat):
+    """A judge that says it answers "keyed" (as the local model does): one object, a label per excerpt number."""
+
+    judge_output = "keyed"
+
+    def __init__(self, read=None, labels=None, reply=None):
+        super().__init__(read, labels)
+        self.asked, self.reply = [], reply
+
+    def __call__(self, system, user, schema, timeout, usage):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+            return super().__call__(system, user, schema, timeout, usage)
+        self.asked.append((system, user, schema))
+        usage.add(10, 2)
+        return self.reply if self.reply is not None else {str(n): lab for n, lab in self.labels.items()}
+
+
+def test_a_keyed_judge_is_asked_for_one_label_per_excerpt_number_in_the_order_shown(monkeypatch):
+    """The local model's judge reply. Same question as "labels" (every excerpt gets a label), a shorter answer: on the
+    owner's host it cut the reply from 158 tokens to 70 and the judge stage from 26 s to 18 s with the same verdicts
+    (8 Dec 2026). The keys follow the order of the excerpts in that call, so the opposite-order pair stays two
+    independent answers."""
+    monkeypatch.setattr(v2, "AGREEMENT", True)
+    chat = KeyedChat(read_reply(), {1: "shows", 2: "related"})
+    out = run([rec(1, "authored"), rec(2, "authored")], chat)
+    assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1]
+    orders = [list(schema["properties"]) for _, _, schema in chat.asked]
+    assert sorted(orders) == [["1", "2"], ["2", "1"]] and all(schema["required"] == list(schema["properties"]) for _, _, schema in chat.asked)
+    for system, user, schema in chat.asked:
+        assert system.endswith(v2.KEYED_RETURN) and "Return one label per excerpt number." not in system
+        assert [m for m in ("[1]", "[2]") if m in user] == ["[1]", "[2]"]
+        assert user.index(f"[{list(schema['properties'])[0]}]") < user.index(f"[{list(schema['properties'])[1]}]")
+        assert schema["properties"]["1"]["enum"] == ["shows", "contradicts", "related", "unrelated"]
+
+
+def test_a_keyed_judge_can_say_a_record_contradicts_and_a_number_it_leaves_out_counts_for_nothing():
+    out = run([rec(1, "authored")], KeyedChat(read_reply(), {1: "contradicts"}))
+    assert out["verdict"] == "contradicted" and [e["ref"] for e in out["evidence"] if e.get("contradicts")] == ["journal_entries:r1"]
+    for junk in ({}, {"2": "shows"}, {"1": 1}, ["shows"], "shows"):
+        out = run([rec(1, "authored")], KeyedChat(read_reply(), reply=junk))
+        assert out["verdict"] == "no_evidence" and not [e for e in out["evidence"] if e["cited"]]
+    assert v2.labels_from_keyed({"3": "shows", "1": "related", "9": "shows"}, ["3", "1"]) == {
+        "labels": [{"n": 3, "label": "shows"}, {"n": 1, "label": "related"}]}
+
+
+def test_the_reader_is_asked_for_one_line_only_by_a_model_that_wants_it():
+    """A local model padded its reader reply with line breaks and indentation, a third of what it wrote; asked for one
+    line it wrote 69 tokens for 126 and the reader stage took 8 s for 13 (8 Dec 2026). The line is appended, so the
+    prompt before it is byte for byte the one every other model gets."""
+    from topos.query.verify_v2_models import HostedChat, LocalChat
+
+    class Recording(FakeChat):
+        def __call__(self, system, user, schema, timeout, usage):
+            self.systems = getattr(self, "systems", []) + [system]
+            return super().__call__(system, user, schema, timeout, usage) if system.startswith(v2.READ_SYSTEM) else {"labels": []}
+
+    plain, one_line = Recording(read_reply()), Recording(read_reply())
+    one_line.one_line_json = True
+    run([rec(1, "authored")], plain)
+    run([rec(1, "authored")], one_line)
+    assert plain.systems[0] == v2.READ_SYSTEM
+    assert one_line.systems[0] == v2.READ_SYSTEM + v2.ONE_LINE_JSON and v2.ONE_LINE_JSON.startswith("\n")
+    assert all(v2.ONE_LINE_JSON not in s for s in one_line.systems[1:])  # the reader only
+    assert LocalChat(model="some-local-model").one_line_json is True
+    assert not getattr(HostedChat(model="some-hosted-model", api_key="k"), "one_line_json", False)
+
+
+def test_only_the_local_model_answers_keyed():
+    """Measured on the local model only; the hosted one keeps the module's shape until it is measured there."""
+    from topos.query.verify_v2_models import HostedChat, LocalChat
+
+    assert LocalChat(model="some-local-model").judge_output == "keyed"
+    assert getattr(HostedChat(model="some-hosted-model", api_key="k"), "judge_output", None) is None
+    assert v2.JUDGE_OUTPUT == "labels" and v2.judge_prompt(False)[0] == v2.LABEL_SYSTEM
 
 
 def test_a_judge_reply_is_read_in_either_shape():

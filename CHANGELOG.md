@@ -9,6 +9,29 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Changed
+- **The owner's live claim check waits for a local model by progress, not for 30 seconds.** `[C]` The owner door
+  (`verify_claim_owner`, the Fun Camera's truth mirror) refused any `deadline_s` above 30 and gave up at that
+  moment, so a check on a picked local model that needs longer than that for one call always ended `unable`
+  (measured on one host: 32 to 48 s for one warm call, every check lost). The door now accepts a ceiling of up to
+  30 minutes and fits it to the model the check runs on: a local model keeps the caller's ceiling and is judged by
+  progress, as on the inbound lane since 1.5.67 (a first token within what this host's measured load and prompt
+  speed need, then no gap in the tokens), and its reader may use the whole ceiling unless the caller set
+  `read_timeout_s`; a hosted model is held to 30 s whatever the caller asks. A caller that still asks for 30 s or
+  less keeps that deadline; on a local model its reader may now use all of it, where it was cut off at 8 s.
+- **A local model's judge answers in a shorter shape.** `[C]` The judge labelled every excerpt as a list of
+  `{"n", "label"}` objects; a local model now answers one object, each excerpt number a key and its label the value
+  (`JUDGE_OUTPUT` "keyed", chosen by `LocalChat`). Same question, same labels, fewer tokens to write. Measured on
+  one host with the picked local 27B, which writes about 9 tokens a second: six claims (three true, three false),
+  ten excerpts each, the reply went from 158 tokens to 70 at the median and the judge stage from 26 s to 18 s, with
+  the same six verdicts. The hosted model keeps the list of objects: it was not measured there.
+- **A local model's reader writes its reply on one line.** `[C]` Under the JSON grammar the local 27B laid its
+  reply out over indented lines, and a third of what it wrote was spaces and line breaks. One sentence appended to
+  the reader's prompt for a local model (`ONE_LINE_JSON`) took the reply from 126 tokens to 69 at the median and
+  the reader stage from 13.3 s to 8.0 s on the same six claims, with the same verdicts. Together the two changes
+  take a check's model time on that host from about 39 s to about 26 s; fetching the evidence (2 to 40 s in those
+  runs) is untouched. The hosted model's prompt is byte for byte what it was.
+
 ## [1.5.67] — 2026-12-07
 
 ### Added
