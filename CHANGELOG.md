@@ -9,6 +9,22 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Fixed
+- **"The", "and", "this" and their kind are never a protected name part.** `[P]` The Off-limits boundary reaches
+  every entity that shares a protected whole name, and every word of three letters or more in those entities' names
+  and aliases became a name part. One alias the resolver learned from one AI-chat message, "the <product name> App"
+  on a product that shared the whole name of an Off-limits entry, made "the" a part. A part withholds where it is
+  written capitalised, and a three-letter part through its pet-name forms in any case. So every sentence that opened
+  with "The", and every sentence with "they" or "them" in it, was withheld. On one live node every share answer from
+  that moment on ended `answer_protected`: a community app's polls went from 6 of 6 answered to 0 of 6.
+  `NEVER_NAME_PARTS` (`entity_boundary.py`) leaves eleven words out of the parts and short words: "the", "and",
+  "for", "from", "with", "into", "onto", "this", "that", "these", "those". Nothing else changes. Whole names and
+  aliases still match as before, including an alias that is one of these words. Every other word of a name is still
+  a part, including given names that are also English words ("Will", "May", "Can"). That is why the genitive rule's
+  `_FUNCTION_WORDS` list is not used. The boundary revision already digests the parts, so it moves only on a node
+  whose parts held one of these words, and no other node re-qualifies anything. A common noun in such an alias
+  ("App") is still a part, pending the owner's ruling.
+
 ## [1.5.68] — 2026-12-09
 
 ### Changed

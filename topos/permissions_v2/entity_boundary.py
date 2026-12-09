@@ -120,6 +120,15 @@ ONLY_WAITING = "only"
 # (The interest lane's label rule, IF-5 section 1.3, uses four; a journal entry is private writing and
 # a three-letter given name is common enough that the whole-term scan already treats three as a word.)
 MIN_NAME_PART_LETTERS = 3
+# Words that are never a name nor a word of one, so never a name PART (`name_parts`, `short_name_words`): the article,
+# and the connectives and demonstratives that join or lead the words of a longer name or a title ("the <name> App",
+# "Friends of the Park and Garden"). A part withholds where it is written capitalised, and a three-letter one through
+# its pet-name forms in any case, so one alias the resolver learned from one chat message, "the <name> App" on a
+# product that shares a protected whole name, withheld every sentence that opens with "The" and every sentence with
+# "they" or "them" in it (forms of "the"): every answer on the node. A whole term is untouched (an alias that IS one of these words stays a protected term), and so is every other
+# word of the name. Deliberately not `_FUNCTION_WORDS`, the genitive rule's list: it holds given names ("Will", "May",
+# "Can") that must stay parts. Proposed disclosure rule, pending the owner's ruling (DISCLOSURE_RULES.md).
+NEVER_NAME_PARTS = frozenset({"the", "and", "for", "from", "with", "into", "onto", "this", "that", "these", "those"})
 WORDS = re.compile(r"[^\W_]+")  # the same word pattern the interest lane's `_WORDS` uses
 UNAVAILABLE = "entity_protection_lineage_unavailable"
 MAX_ROWS = 100_000
@@ -341,6 +350,8 @@ def name_parts(value: str) -> set:
     for spelling in spellings:
         for word in WORDS.findall(normalized(spelling)):
             part = skeleton(word)
+            if part in NEVER_NAME_PARTS:
+                continue
             letters = sum(ch.isalpha() for ch in part)
             if letters >= MIN_NAME_PART_LETTERS or (letters >= UNSPACED_TERM_CHARS
                                                      and all(UNSPACED.match(ch) for ch in part)):
@@ -364,6 +375,8 @@ def short_name_words(value: str) -> set:
     words = set()
     for word in WORDS.findall(normalized(value)):
         part = skeleton(word)
+        if part in NEVER_NAME_PARTS:
+            continue
         if (2 <= len(part) < SHORT_TERM_CHARS and part.isascii() and part.isalpha()
                 and (len(part) == 3 or not _VOWELS.isdisjoint(part))):
             words.add(part)
