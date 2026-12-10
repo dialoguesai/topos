@@ -1651,6 +1651,14 @@
       ]
     },
     {
+      "version": "1.5.69",
+      "summary": "Release 1.5.69.",
+      "steps": [],
+      "notes": [
+        "Only a person's names withhold word by word: for an Off-limits entry, or an entity that shares its whole name, that is not a person, only its whole names and one-word names are protected, and \"the\", \"and\", \"this\" and their kind are never a word of any name (DR-82). No migration and no upgrade step. Data impact: none on stored rows. Answers that were withheld only because a learned alias such as \"the <name> App\" made \"the\" protected are answered again. On a node whose Off-limits reach includes a name of several words that is not a person's, the boundary's revision changes, so each share's search index is rebuilt once after the upgrade and questions answer `search_index_stale` until it is."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
