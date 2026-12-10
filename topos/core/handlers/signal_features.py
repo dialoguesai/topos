@@ -961,6 +961,8 @@ async def handle_signal_entity_merge(message: Dict[str, Any]) -> Optional[Dict[s
     payload = message.get("payload") or {}
     entity_id = str(payload.get("entity_id") or "").strip()
     absorb_entity_id = str(payload.get("absorb_entity_id") or "").strip()
+    # The owner's explicit "merge and keep Off-limits": exactly `true`, nothing that only reads as true.
+    keep_off_limits = payload.get("keep_off_limits") is True
     if not entity_id or not absorb_entity_id:
         return {
             "id": req_id,
@@ -975,7 +977,8 @@ async def handle_signal_entity_merge(message: Dict[str, Any]) -> Optional[Dict[s
         # stalls every coroutine including the control-plane keepalive. Observed
         # 2026-08-28 as a red engine indicator + browser "Failed to fetch".
         started = time.monotonic()
-        result = await run_db_write(merge_entity_pair, entity_id, absorb_entity_id)
+        result = await run_db_write(merge_entity_pair, entity_id, absorb_entity_id,
+                                    keep_off_limits=keep_off_limits)
         logger.info(
             "signal_entity_merge ok keep=%s absorb=%s mentions_moved=%s already_merged=%s elapsed_ms=%.0f",
             entity_id,

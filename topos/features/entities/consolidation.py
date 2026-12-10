@@ -775,13 +775,21 @@ def _already_merged_payload(
 
 
 def merge_entity_pair(
-    conn: sqlite3.Connection, keep_id: str, absorb_id: str
+    conn: sqlite3.Connection, keep_id: str, absorb_id: str, *, keep_off_limits: bool = False
 ) -> Dict[str, Any]:
     """Owner link: merge absorb_id into keep_id (drawer-driven inverse of split).
 
     Reuses EntityResolver.merge_entities for mentions/aliases/edges, then clears
     any no_bind guards between the pair so an explicit re-link after Unlink
     works. Pending reviews that touched the absorbed entity are marked stale.
+
+    `keep_off_limits` is the owner's explicit "merge and keep Off-limits": a
+    merge of an Off-limits entity with one that is not goes ahead, the merged
+    entity is Off-limits, and the entry gains the other side's names in the same
+    transaction (`EntityResolver.merge_entities`). Its clean-up then runs here,
+    as marking an entity Off-limits runs it (the owner was told first, D4), and
+    the answer's `off_limits` says what followed. Without it, such a merge
+    refuses as before (400). Every write here is one transaction.
 
     Idempotent: a retry after the absorb row is gone (dropped response, double
     click) returns success when the tombstone already points at keep.
@@ -835,7 +843,9 @@ def merge_entity_pair(
     )
     absorb_name = str(absorb_row[1] or "")
 
-    with with_db_write():
+    # One transaction: an entry that follows the merge (keep_off_limits) gains its names in the same commit as the
+    # merge, and a failure part way rolls all of it back.
+    with batched_writes(conn):
         # Clear no_bind guards between this pair (either direction) so the owner
         # can reverse a prior Unlink by explicitly linking again.
         conn.execute(
@@ -860,7 +870,7 @@ def merge_entity_pair(
         )
 
         resolver = EntityResolver(conn)
-        resolver.merge_entities(keep_id, absorb_id)
+        followed = resolver.merge_entities(keep_id, absorb_id, keep_off_limits=keep_off_limits)
 
         # Also drop any leftover no_bind rows that still point at the deleted
         # absorb id as the blocked candidate (surface → absorb).
@@ -887,7 +897,7 @@ def merge_entity_pair(
         mentions_moved,
         elapsed_ms,
     )
-    return {
+    result = {
         "kept": keep_id,
         "absorbed": absorb_id,
         "absorbed_name": absorb_name,
@@ -895,6 +905,32 @@ def merge_entity_pair(
         "already_merged": False,
         "elapsed_ms": round(elapsed_ms),
     }
+    if followed:
+        result["off_limits"] = _clean_up_followed(conn, followed)
+    return result
+
+
+def _clean_up_followed(conn: sqlite3.Connection, followed: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """After a merge that kept Off-limits has committed: every share index is dropped (the protection moved, as for a
+    new entry), and the clean-up of each full entry that gained names runs now, as the owner's mark runs it. A
+    clean-up that fails is recorded on its entry (`rebuild_for_blackhole`) and retried like any other."""
+    from ..lifecycle.blackhole import _purge_message_search
+    from ..lifecycle.blackhole_rebuild import rebuild_for_blackhole
+
+    if any(record.get("grew") for record in followed):
+        _purge_message_search(conn)
+    entries = []
+    for record in followed:
+        entry = {"entry_id": record.get("blackhole_id"), "grew": bool(record.get("grew")),
+                 "notification_id": record.get("notification_id")}
+        if record.get("grew") and not record.get("carried_waiting"):
+            try:
+                entry["rebuild"] = rebuild_for_blackhole(conn, str(record["blackhole_id"])).as_dict()
+            except Exception:  # noqa: BLE001 -- the merge has committed; the entry stays pending and is retried
+                logger.exception("entity_merge off_limits clean_up_failed entry=%s", record.get("blackhole_id"))
+                entry["rebuild"] = {"status": "failed"}
+        entries.append(entry)
+    return {"kept": True, "entries": entries}
 
 
 def container_swallowed_aliases(conn: sqlite3.Connection) -> List[Dict[str, Any]]:

@@ -1810,6 +1810,68 @@ def unchanged_on(conn, reads) -> bool:
     return True
 
 
+#: How the owner's entity card names the first way the share closure reaches an entity (`EntityBoundary.explain`): on
+#: the list; linked to something Off-limits (a merge record, or one of its own bound names); or a whole name it shares
+#: with something Off-limits. (The closure reaches an entity only by an id or a name: a contact queues no entity.)
+LISTED, MERGED, ALIAS, SAME_NAME = "listed", "merged", "alias", "same_name"
+#: Steps `explain` walks back towards the entry before it stops (a chain is a few steps; this only bounds a cycle).
+EXPLAIN_MAX_STEPS = 64
+
+
+class _Trace:
+    """What `EntityBoundary(explain=True)` records while it closes: the owner's entity card only (DR-18).
+
+    `reached[node]` is the queued value `(kind, value)` that first reached an entity row (`("entity", index)`: the
+    live rows, then the merge tombstones) or a contact (`("contact", index)`). `origin[(kind, value)]` is where that
+    value was read: an entry (`("entry", i)`), a reached entity or contact, a reached contact's id (its handles:
+    `("contact_id", id)`) or a mention of a reached id (`("mention", entity_id)`). The queue is first in, first out,
+    so the first way recorded is a shortest one. No decision of the boundary reads any of this."""
+
+    def __init__(self):
+        self.flags, self.reached, self.origin = [], {}, {}
+        self.rows, self.live, self.contacts, self.by_id, self.by_contact = [], 0, [], {}, {}
+
+    def entry(self, flag, terms) -> None:
+        """One Off-limits entry: its entity id and the terms its own names gave (`EntityBoundary._names`)."""
+        here = ("entry", len(self.flags))
+        self.flags.append(flag)
+        if flag.get("entity_id"):
+            self.origin.setdefault(("id", flag["entity_id"]), here)
+        for term in terms:
+            self.origin.setdefault(("term", term), here)
+
+    def bind(self, rows, live, contacts, by_id, by_contact) -> None:
+        self.rows, self.live, self.contacts, self.by_id, self.by_contact = rows, live, contacts, by_id, by_contact
+
+    def _reached_row(self, kind, key, index):
+        """The first reached row of this kind under this key (`by_id` for entities, `by_contact` for contacts)."""
+        for found in index.get(key, ()):
+            if (kind, found) in self.reached:
+                return (kind, found)
+        return None
+
+    def source(self, item):
+        """Where a queued value was read, as a node or an entry: `(node, how)`, `how` being "name", "mention" (a
+        spelling seen in a reached entity's records) or "handle" (a reached contact's handle); None if unknown."""
+        origin, how = self.origin.get(item), "name"
+        for _ in range(EXPLAIN_MAX_STEPS):
+            if origin is None or origin[0] in ("entry", "entity", "contact"):
+                return (origin, how) if origin is not None else None
+            if origin[0] == "contact_id":
+                how = "handle"
+                found = self._reached_row("contact", origin[1], self.by_contact)
+                if found:
+                    return (found, how)
+                origin = self.origin.get(("contact", origin[1]))
+            else:  # a mention of a reached id
+                how = "mention"
+                found = self._reached_row("entity", origin[1], self.by_id)
+                if found:
+                    return (found, how)
+                origin = self.origin.get(("id", origin[1]))
+        return None
+
+
 class EntityBoundary:
     """One canonical SQLite read transaction; never retained between reads, except where `rebind` says (a search's
     stages; NR186's review pass, `review_pass_boundary`), and then only as a copy rebound to the next read.
@@ -1827,11 +1889,14 @@ class EntityBoundary:
     `record` (NR186, only `review_pass_boundary` passes it) also keeps, in `_reads`, a fingerprint of every read the
     construction makes, for `unchanged_on`; it changes nothing the boundary reads or decides."""
 
-    def __init__(self, conn, *, waiting=True, record=False):
+    def __init__(self, conn, *, waiting=True, record=False, explain=False):
         self.conn = conn
         # NR186: with `record`, (the call, a fingerprint of what it returned) for each `_table` read this construction
         # makes, in order; the caller takes it once construction ends. None otherwise.
         self._reads = [] if record else None
+        # The owner's entity card (`explain`, `effective_off_limits`): how this closure first reached each entity and
+        # contact. None for every share door: nothing is recorded and nothing the boundary reads or decides changes.
+        self._trace = _Trace() if explain else None
         self.ids, self.contacts, self.terms, self.handles = set(), set(), set(), set()
         # Which terms are names (of an entry, an entity, a contact, a learned mention), which are identifiers (a
         # handle, a username, an id), and which identifiers match only as themselves (`matches_only_as_itself`).
@@ -1872,9 +1937,12 @@ class EntityBoundary:
             for flag in flags:
                 if not skeleton(flag["normalized_name"]) or not isinstance(flag["entity_id"], str):
                     raise PolicyError(UNAVAILABLE)
+                terms_before = set(self.terms) if self._trace is not None else None
                 if flag["entity_id"]:
                     self.ids.add(flag["entity_id"])
                 self._names(flag)
+                if self._trace is not None:
+                    self._trace.entry(flag, self.terms - terms_before)
             self._close_identities(entities, merges, contacts, identifiers)
             self._mentions_by_record = {}
             for mention in self.mentions:
@@ -2030,6 +2098,11 @@ class EntityBoundary:
         contact_names.pop("", None)
         sets = {"id": self.ids, "term": self.terms, "contact": self.contacts}
         queue = deque((kind, value) for kind, values in sets.items() for value in values)
+        # The owner's card only (`_Trace`): the row each value `add` queues was read from. Never read by a decision.
+        trace = self._trace
+        if trace is not None:
+            trace.bind(entity_rows, len(entities), contacts, by_id, by_contact)
+        parent = None
 
         def add(kind, values, name=False):
             for value in values:
@@ -2038,6 +2111,8 @@ class EntityBoundary:
                 if value and value not in sets[kind]:
                     sets[kind].add(value)
                     queue.append((kind, value))
+                    if trace is not None:
+                        trace.origin.setdefault((kind, value), parent)
 
         seen_entities, seen_contacts, queried_ids = set(), set(), set()
         self.mentions = []
@@ -2051,6 +2126,9 @@ class EntityBoundary:
                     if index in seen_entities:
                         continue
                     seen_entities.add(index)
+                    parent = ("entity", index)
+                    if trace is not None:
+                        trace.reached.setdefault(parent, (kind, value))
                     row = entity_rows[index]
                     add("id", (row.get(key) for key in ("entity_id", "absorbed_entity_id", "merged_into")))
                     add("term", entity_names[index], name=True)
@@ -2072,6 +2150,9 @@ class EntityBoundary:
                     if index in seen_contacts:
                         continue
                     seen_contacts.add(index)
+                    parent = ("contact", index)
+                    if trace is not None:
+                        trace.reached.setdefault(parent, (kind, value))
                     row = contacts[index]
                     add("contact", [row["contact_id"]])
                     display = _spelled([row["display_name"] or ""])
@@ -2086,6 +2167,7 @@ class EntityBoundary:
                         for username in names:
                             add("term", self._identifier(username, map(skeleton, name_spellings(username))))
                 if kind == "contact":
+                    parent = ("contact_id", value)
                     for handle in handles[value]:
                         # A reached contact's handle that holds no letter and no digit ("._.", a dash, an emoji)
                         # can match no text and reach nobody, so it is passed over. It used to refuse the whole
@@ -2107,6 +2189,7 @@ class EntityBoundary:
                 self.mentions.extend(found)
                 for mention in found:
                     if mention["surface_text"]:
+                        parent = ("mention", mention["entity_id"])
                         add("term", map(skeleton, name_spellings(mention["surface_text"])), name=True)
             queried_ids.update(pending)
 
@@ -2607,6 +2690,90 @@ class EntityBoundary:
         except sqlite3.Error:
             return False
 
+    # --------------------------------------------------------------------------------- the owner's entity card
+
+    def explain(self, entity_id) -> dict:
+        """Whether this closure reaches the entity, and the first way it does: what the owner's entity card says
+        (DR-18: owner paths only; never a share door). Only a boundary built with `explain=True` answers.
+
+        Not reached: `{"effective": False, "listed": False}`. Reached: `listed` (its id is an entry's own), the
+        `reason` of its first step (LISTED, MERGED, ALIAS, SAME_NAME), the whole `name` that step matched as
+        the entity itself writes it, `via` (what that name or link came from: an entity, a merge, a contact, or the
+        entry itself), `entry` (the Off-limits entry the chain starts from) and `steps` (how many links back to it).
+        Nothing here changes what the boundary withholds; it reads only what the construction recorded."""
+        trace = self._trace
+        if trace is None:
+            raise PolicyError(UNAVAILABLE)
+        entity_id = str(entity_id or "")
+        listed = {flag["entity_id"] for flag in trace.flags if flag.get("entity_id")}
+        if entity_id and entity_id in listed:
+            flag = next(flag for flag in trace.flags if flag.get("entity_id") == entity_id)
+            return {"effective": True, "listed": True, "reason": LISTED, "entry": self._entry_view(flag),
+                    "steps": 0}
+        if not entity_id or entity_id not in self.ids:
+            return {"effective": False, "listed": False}
+        node = next((("entity", index) for index in trace.by_id.get(entity_id, ())
+                     if index < trace.live and ("entity", index) in trace.reached), None)
+        found = {"effective": True, "listed": False, "reason": None, "name": None, "via": None, "entry": None,
+                 "steps": 0}
+        if node is None:   # reached as an id with no live row of its own (an id only a merge record names)
+            return found
+        item = trace.reached[node]
+        source = trace.source(item)
+        found["reason"], found["name"] = self._first_step(node, item)
+        found["via"] = self._node_view(*source, listed=listed) if source else None
+        seen, steps = {node}, 1
+        while source is not None and source[0][0] != "entry" and steps < EXPLAIN_MAX_STEPS:
+            node = source[0]
+            if node in seen or node not in trace.reached:
+                source = None
+                break
+            seen.add(node)
+            source, steps = trace.source(trace.reached[node]), steps + 1
+        if source is not None and source[0][0] == "entry":
+            found["entry"] = self._entry_view(trace.flags[source[0][1]])
+            found["steps"] = steps
+        return found
+
+    def _first_step(self, node, item):
+        """(reason, the whole name matched) for how `item` reached this live entity row."""
+        kind, value = item
+        if kind == "id":
+            # Its own id, queued by something other than an entry (an entry's id would make it LISTED): a merge
+            # record that names it as the entity another was merged into, or as one merged away.
+            return MERGED, None
+        row = self._trace.rows[node[1]]
+        own = [row[key] for key in ("canonical_name", "normalized_name") if row.get(key)]
+        for name in own:
+            if value in {skeleton(spelling) for spelling in name_spellings(name)}:
+                return SAME_NAME, row.get("canonical_name") or name
+        for name in self._name_values(row):
+            if value in {skeleton(spelling) for spelling in name_spellings(name)}:
+                return ALIAS, name
+        return SAME_NAME, None
+
+    def _node_view(self, node, how, *, listed):
+        trace = self._trace
+        kind, index = node
+        if kind == "entry":
+            view = self._entry_view(trace.flags[index])
+            return {"kind": "entry", **view, "listed": True, "how": how}
+        if kind == "contact":
+            row = trace.contacts[index]
+            return {"kind": "contact", "contact_id": row.get("contact_id"), "name": row.get("display_name"),
+                    "listed": False, "how": how}
+        row = trace.rows[index]
+        if index >= trace.live:   # a merge record: the entity it was merged into is the one that is still there
+            return {"kind": "merge", "entity_id": row.get("merged_into") or None, "name": row.get("canonical_name"),
+                    "listed": row.get("merged_into") in listed, "how": how}
+        return {"kind": "entity", "entity_id": row.get("entity_id"), "name": row.get("canonical_name"),
+                "listed": row.get("entity_id") in listed, "how": how}
+
+    @staticmethod
+    def _entry_view(flag):
+        return {"entry_id": flag.get("blackhole_id"), "entity_id": flag.get("entity_id") or None,
+                "name": flag.get("canonical_name") or flag.get("normalized_name")}
+
     def legacy_veto(self, table, row):
         """Observed native rows, before legacy projection/redaction.
 
@@ -2651,3 +2818,53 @@ class EntityBoundary:
         matched, _revision = self.observe(table=native_table, record_id=record_id,
             source_id=native.get("source_id"), dataset_id=native.get("dataset_id"), row=native)
         return matched
+
+
+def effective_off_limits(conn, entity_id) -> dict:
+    """The owner's entity card: whether sharing treats this entity as Off-limits, and why (`EntityBoundary.explain`).
+
+    Read from the very closure a share builds (every entry, those carried and waiting too: what a share withholds),
+    built afresh for this read and kept by nobody (DR-19). Owner paths only (DR-18): `reads.get_entity_detail` asks
+    only when its guard sees everything, and no other caller gets the key at all.
+
+    For a SAME_NAME entity it also says whether "this is the same thing: link it" can be offered: `link` (the entity
+    to merge it into, keeping Off-limits) when that one is a live entity of the same kind, else `link_refused`
+    ("different_kind": the node merges only like with like; "no_entity": the name comes from an entry or contact with
+    no entity of its own). It never offers a way out of the name match: that loosens protection and needs its own
+    ruling. Never raises: a list or spine it cannot read answers `{"effective": None, "unavailable": True}`."""
+    opened = False
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+            opened = True
+        found = EntityBoundary(conn, explain=True).explain(entity_id)
+        if found.get("effective"):
+            _with_kinds(conn, found, str(entity_id))
+        return found
+    except (PolicyError, sqlite3.Error):
+        return {"effective": None, "listed": None, "unavailable": True}
+    finally:
+        if opened:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+
+
+def _with_kinds(conn, found: dict, entity_id: str) -> None:
+    """The kind of each entity the card names, and the link verdict for a SAME_NAME entity (`effective_off_limits`)."""
+    views = [view for view in (found.get("via"), found.get("entry")) if view and view.get("entity_id")]
+    ids = sorted({entity_id, *(view["entity_id"] for view in views)})
+    marks = ",".join("?" for _ in ids)
+    kinds = {row[0]: row[1] for row in
+             conn.execute(f"SELECT entity_id, entity_type FROM entities WHERE entity_id IN ({marks})", ids)}
+    for view in views:
+        view["entity_type"] = kinds.get(view["entity_id"])
+    if found.get("reason") != SAME_NAME:
+        return
+    via = found.get("via") or {}
+    target = via.get("entity_id")
+    if via.get("kind") == "contact" or not target or target == entity_id or target not in kinds:
+        found["link_refused"] = "no_entity"
+    elif str(kinds[target]) != str(kinds.get(entity_id)):
+        found["link_refused"] = "different_kind"
+    else:
+        found["link"] = {"entity_id": target, "entity_type": kinds[target], "name": via.get("name")}

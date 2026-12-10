@@ -497,6 +497,13 @@ def get_entity_detail(
                     name_keys=("canonical_name", "name", "label", "entity_name"),
                 )
     entity["dossier"] = dossier
+    if guard.sees_everything:
+        # The owner's card: whether sharing treats this entity as Off-limits, and why (on the list, linked to an
+        # entry, or a whole name it shares with one), from the share's own closure. DR-18: owner paths only; every
+        # other caller's answer has no such key at all.
+        from ...permissions_v2.entity_boundary import effective_off_limits
+
+        entity["off_limits"] = effective_off_limits(conn, str(entity_id))
     return entity
 
 

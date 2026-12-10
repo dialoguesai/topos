@@ -1036,6 +1036,50 @@ class BlackholeStore:
             _purge_message_search(self._conn)
         return {**(self.get(entity_ref) or {}), "grew": True, "notification_id": None}
 
+    def follow_merge(self, *, entry_id: str, names: Sequence[str], merged_name: str = "") -> Dict[str, Any]:
+        """The owner merged two entities and asked to keep the merged one Off-limits (`resolver.merge_entities` with
+        `keep_off_limits`): this entry, which protected one side, gains the other side's names, so its clean-up and
+        every reader of an entry's own names cover them. Its id, tier, note and entity are not touched (the merge
+        repoints the entity). Inside the caller's write and transaction: nothing is committed here.
+
+        A full entry owes its clean-up again for the names it gained, and the owner is told before it runs (D4, as
+        `_make_full`); the caller runs it once the merge has committed. An entry carried and waiting as a whole stays
+        so, and what it gains waits with it, as `add_aliases` keeps it: no clean-up is owed. Returns the record with
+        `grew` and `notification_id`; an entry that gains nothing is not written."""
+        record = self.get(entry_id)
+        if record is None or record["blackhole_id"] != entry_id:
+            raise LookupError(NO_SUCH_ENTRY)
+        gained = {normalize_entity_name(str(name)) for name in names if str(name or "").strip()} - {""}
+        gained -= set(record["aliases"]) | {record["normalized_name"]}
+        if not gained:
+            return {**record, "grew": False, "notification_id": None}
+        self._conn.execute(
+            "UPDATE entity_blackholes SET aliases_json=?, updated_at=datetime('now') WHERE blackhole_id=?",
+            (json.dumps(sorted(set(record["aliases"]) | gained)), entry_id),
+        )
+        notification_id = None
+        if record["carried_waiting"]:
+            self._write_waiting(entry_id, whole=True, terms=set(record["carried_waiting_aliases"]) | gained,
+                                entity_id=record["carried_waiting_entity_id"])
+        else:
+            self._conn.execute(
+                "UPDATE entity_blackholes SET rebuild_state='pending' WHERE blackhole_id=?", (entry_id,))
+            self._resolve_notifications(entry_id, kinds=("rebuild_complete", "rebuild_needed"))
+            from .off_limits_list import display_label
+
+            notification_id = self._notify(
+                blackhole_id=entry_id,
+                entity_id=record["entity_id"],
+                normalized_name=record["normalized_name"],
+                kind="rebuild_needed",
+                message=(
+                    f"'{merged_name or 'Another entity'}' was merged into '{display_label(self._conn, record)}' "
+                    "and kept Off-limits. A rebuild is needed before its names disappear from summaries, briefs and "
+                    "digests; until then those are withheld from everyone but you."
+                ),
+            )
+        return {**(self.get(entry_id) or {}), "grew": True, "notification_id": notification_id}
+
     def unblackhole_entity(self, *, entity_ref: str) -> Dict[str, Any]:
         """Lift the flag. Grants are NOT restored — normal permissions resume."""
         record = self.get(entity_ref)
