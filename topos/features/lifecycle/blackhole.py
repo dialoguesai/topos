@@ -141,6 +141,21 @@ ENTRY_ID = re.compile(r"^bh_[0-9a-f]{12}$")
 NO_SUCH_ENTRY = "no such off-limits entry"
 
 
+class SameNameEntryError(ValueError):
+    """A mark of an entity whose whole name is already an entry that protects another entity, still alive
+    (`BlackholeStore._keep_the_protected_entity`). Nothing was written. A ValueError, so each owner door answers
+    400 with these words; `blackhole_id` and `entity_id` are the entry and the entity it keeps protecting."""
+
+    def __init__(self, *, blackhole_id: str, entity_id: str, label: str) -> None:
+        self.blackhole_id = blackhole_id
+        self.entity_id = entity_id
+        super().__init__(
+            f"'{label}' is already Off-limits (entry {blackhole_id}), and that entry protects another entity of the "
+            "same name. Nothing changed: a mark never moves an entry off the entity it protects. Everything under "
+            "that name is withheld by the name already. To make the two one Off-limits identity, link them (merge "
+            "and keep Off-limits).")
+
+
 def starts_like_an_entry_id(text: Any) -> bool:
     """Whether this text starts as an entry's own id does, in any letter case. No NEW entry is ever made under
     such text (the second re-check, R3-L2): a client that sends an id that is nearly right must be told there is no
@@ -765,6 +780,11 @@ class BlackholeStore:
         any other text that starts as an id does (`starts_like_an_entry_id`):
         such text acts on an entry that is already there under that very
         name, and otherwise raises LookupError.
+
+        A flag never moves an entry off a live entity it protects
+        (`_keep_the_protected_entity`): an entity id whose name is already an
+        entry protecting another entity raises SameNameEntryError and writes
+        nothing; a name reaches its entry and keeps that entry's entity.
         """
         if processing_tier not in PROCESSING_TIERS:
             raise ValueError(f"unknown processing_tier: {processing_tier}")
@@ -780,7 +800,11 @@ class BlackholeStore:
         # By its own id an entry keeps its entity, its name and its aliases exactly as stored.
         entity_id, canonical_name, aliases_json = (
             (by_id["entity_id"], None, "[]") if by_id else self._resolve_entity(ref))
-        names = {normalize_entity_name(str(alias)) for alias in aliases if str(alias or "").strip()} - {""}
+        if by_id is None:
+            # Never off a live entity the entry already protects (10 Dec 2026): refused, or kept, before any write.
+            entity_id, canonical_name, aliases_json = self._keep_the_protected_entity(
+                ref, (entity_id, canonical_name, aliases_json))
+        names ={normalize_entity_name(str(alias)) for alias in aliases if str(alias or "").strip()} - {""}
         marked = {normalize_entity_name(str(value)) for value in identifiers if str(value or "").strip()} - {""}
         entity_names = set(_normalized_aliases(aliases_json))
         if names or marked:
@@ -1313,6 +1337,48 @@ class BlackholeStore:
         if row is None:
             return ("", ref, "[]")
         return (str(row[0]), row[1], row[2] or "[]")
+
+    def _keep_the_protected_entity(self, ref: str, resolved: tuple) -> tuple:
+        """`blackhole_entity`'s resolution of `ref`, kept from moving an entry off a live entity it protects.
+
+        A mark reaches its entry by the NAME the marked entity resolves to (one entry per normalized name). So a
+        mark of a second entity that has the same whole name as an entry reaches that entry, and it used to
+        re-point the entry's `entity_id` to the second entity: the first, still alive, lost its id-level protection
+        (`derived_scrub.is_entity_protected`, every id join) while nothing told the owner (10 Dec 2026). Now:
+
+        * the entry is bound to no entity, or to one that no longer exists: the marked entity is bound, as
+          before (as `bind_entity_id` and `rebind_dead_entity_ids` bind it);
+        * the mark named the name: it is that entry, and the entry keeps the entity it protects and reads that
+          entity's names, not those of whichever entity of the name the lookup found first;
+        * the mark named another live entity of the name by its id: refused (SameNameEntryError), nothing
+          written. Linking the two (merge and keep Off-limits) is how they become one Off-limits identity.
+
+        Nothing here releases anything: an entity of an Off-limits name is withheld by that name whatever this
+        answers."""
+        entity_id, canonical_name, _aliases_json = resolved
+        if not entity_id:
+            return resolved
+        existing = self.get(normalize_entity_name(canonical_name or ref))
+        held = str((existing or {}).get("entity_id") or "")
+        if not held or held == entity_id or not self._entity_exists(held):
+            return resolved
+        if entity_id == ref:
+            from .off_limits_list import display_label
+
+            raise SameNameEntryError(blackhole_id=existing["blackhole_id"], entity_id=held,
+                                     label=display_label(self._conn, existing))
+        return self._resolve_entity(held)
+
+    def _entity_exists(self, entity_id: str) -> bool:
+        """Whether this entity is still in the graph. An entities table that cannot be read answers True: an entry
+        is then left on the entity it has, the direction that protects."""
+        try:
+            return self._conn.execute(
+                "SELECT 1 FROM entities WHERE entity_id=?", (str(entity_id),)).fetchone() is not None
+        except sqlite3.OperationalError as exc:
+            if _missing_table(exc):
+                return True
+            raise
 
 
 # ------------------------------------------------------- module-level reads
