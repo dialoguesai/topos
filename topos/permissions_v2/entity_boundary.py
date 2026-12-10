@@ -383,6 +383,28 @@ def short_name_words(value: str) -> set:
     return words
 
 
+#: The kinds of entity whose names withhold word by word (the owner's ruling of 9 Dec 2026, DR-82: "only people's names
+#: word by word"). A person's first name or surname alone names them. Every other kind (an organisation, a product, a
+#: work, a place, a goal, a topic) withholds on a whole name or alias only, and a name of one word is whole, so it keeps
+#: its part and every form. An entity whose kind is unknown (a row or a node without `entity_type`, an Off-limits
+#: entry with no entity, a merge tombstone) is read as a person: the reading that withholds more.
+PERSON_TYPES = frozenset({"person"})
+
+
+def word_by_word(entity_type) -> bool:
+    """Whether the names of an entity of this kind give name parts and short words for every name (a person, or a
+    kind not known), or only for a name of one word (every other kind)."""
+    if not isinstance(entity_type, str) or not entity_type.strip():
+        return True
+    return entity_type.strip().casefold() in PERSON_TYPES
+
+
+def worded(values, entity_type) -> list:
+    """The names among `values` that give name parts and short words for an entity of this kind (`word_by_word`)."""
+    values = list(values)
+    return values if word_by_word(entity_type) else [value for value in values if value and one_word_name(value)]
+
+
 def one_word_name(value: str) -> bool:
     """Whether a name is ONE word (v11): its parts are then the whole name, not a word of a longer one. A journal row
     reads only these parts and short words, so a one-word name or alias keeps every form ("Torpon" of "Torppo",
@@ -1732,15 +1754,16 @@ class _Pass:
         self.texts.clear()
 
 
-def _select(conn, table, required, where, args, limit, projected) -> tuple:
+def _select(conn, table, required, where, args, limit, projected, optional=frozenset()) -> tuple:
     """What `EntityBoundary._table` reads, with its checks: (the catalog rows, `PRAGMA table_info`, the selected
     column names, the rows), each row a plain tuple. A table that is missing, not a table, short of a required column
-    or over `limit` rows refuses, as it always has."""
+    or over `limit` rows refuses, as it always has. An `optional` column is selected too where the table has it, and
+    left out where it does not (DR-82: `entity_type`, which some tables of entities never had)."""
     schema = [tuple(row) for row in conn.execute("SELECT type FROM sqlite_master WHERE name=?", (table,)).fetchmany(2)]
     columns = [tuple(row) for row in conn.execute(f"PRAGMA table_info({table})")]
     if len(schema) != 1 or schema[0][0] != "table" or not required <= {row[1] for row in columns}:
         raise PolicyError(UNAVAILABLE)
-    fields = ",".join(sorted(required)) if projected else "*"
+    fields = ",".join(sorted(set(required) | (set(optional) & {row[1] for row in columns}))) if projected else "*"
     cursor = conn.execute(f"SELECT {fields} FROM {table} {where}", args)
     names = [column[0] for column in cursor.description]
     rows = cursor.fetchmany(limit + 1)
@@ -1775,11 +1798,11 @@ def unchanged_on(conn, reads) -> bool:
     Anything that cannot be read, or a read with no fingerprint, is False: the caller builds afresh."""
     if not reads:
         return False
-    for (table, required, where, args, limit, projected), fingerprint in reads:
+    for (table, required, where, args, limit, projected, optional), fingerprint in reads:
         if fingerprint is None:
             return False
         try:
-            seen = _select(conn, table, required, where, args, limit, projected)
+            seen = _select(conn, table, required, where, args, limit, projected, optional)
         except Exception:  # noqa: BLE001 -- unreadable, or refused as construction would: not unchanged
             return False
         if _fingerprint(seen) != fingerprint:
@@ -1838,7 +1861,11 @@ class EntityBoundary:
             if not self.active:
                 self.revision = digest({"version": VERSION, "active": False})
                 return
-            entities = self._table("entities", {"entity_id", "canonical_name", "normalized_name", "aliases_json", "identifiers_json", "contact_id"}, projected=True)
+            # DR-82: the kind decides whether a name withholds word by word. Optional: a table of entities without
+            # the column is read as before, every entity a person.
+            entities = self._table("entities", {"entity_id", "canonical_name", "normalized_name", "aliases_json", "identifiers_json", "contact_id"}, projected=True,
+                                   optional={"entity_type"})
+            self._entity_types = {row["entity_id"]: row.get("entity_type") for row in entities if row.get("entity_id")}
             merges = self._table("entity_merge_tombstones", {"absorbed_entity_id", "merged_into", "canonical_name", "aliases_json", "identifiers_json"})
             contacts = self._table("contacts", {"contact_id", "display_name"})
             identifiers = self._table("contact_identifiers", {"contact_id", "identifier", "identifier_type"})
@@ -2029,8 +2056,9 @@ class EntityBoundary:
                     add("term", entity_names[index], name=True)
                     # Parts only for the entities the closure reaches, not the whole universe.
                     name_values = _spelled(self._name_values(row))
-                    self.name_parts.update(*map(name_parts, name_values))
-                    self.name_short_words.update(*map(short_name_words, name_values))
+                    # DR-82: a person's names word by word; any other kind's only where a name is one word.
+                    self.name_parts.update(*map(name_parts, worded(name_values, row.get("entity_type"))))
+                    self.name_short_words.update(*map(short_name_words, worded(name_values, row.get("entity_type"))))
                     self._collect_whole(name_values)
                     add("contact", [row.get("contact_id")])
                     if row.get("identifiers_json"):
@@ -2082,12 +2110,13 @@ class EntityBoundary:
                         add("term", map(skeleton, name_spellings(mention["surface_text"])), name=True)
             queried_ids.update(pending)
 
-    def _table(self, table, required, *, where="", args=(), limit=MAX_ROWS, projected=False):
-        seen = _select(self.conn, table, required, where, args, limit, projected)
+    def _table(self, table, required, *, where="", args=(), limit=MAX_ROWS, projected=False, optional=frozenset()):
+        seen = _select(self.conn, table, required, where, args, limit, projected, optional)
         reads = getattr(self, "_reads", None)
         if reads is not None:
             # NR186: only a recording construction (`record`), and only a fingerprint (`unchanged_on`).
-            reads.append(((table, frozenset(required), where, tuple(args), limit, projected), _fingerprint(seen)))
+            reads.append(((table, frozenset(required), where, tuple(args), limit, projected, frozenset(optional)),
+                          _fingerprint(seen)))
         _schema, _columns, names, rows = seen
         return [dict(zip(names, row)) for row in rows]
 
@@ -2120,8 +2149,10 @@ class EntityBoundary:
             named = set(filter(None, map(skeleton, spellings)))
             self.terms.update(named)
             self.name_terms.update(named)
-            self.name_parts.update(*map(name_parts, spellings))
-            self.name_short_words.update(*map(short_name_words, spellings))
+            # DR-82: word by word for a person (or an entry whose entity is not known), whole otherwise.
+            kind = getattr(self, "_entity_types", {}).get(row.get("entity_id"))
+            self.name_parts.update(*map(name_parts, worded(spellings, kind)))
+            self.name_short_words.update(*map(short_name_words, worded(spellings, kind)))
             self._collect_whole(spellings)
 
     def _collect_whole(self, values) -> None:

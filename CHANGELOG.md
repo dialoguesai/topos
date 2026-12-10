@@ -10,20 +10,28 @@ The machine-readable twin of each release is
 ## [Unreleased]
 
 ### Fixed
-- **"The", "and", "this" and their kind are never a protected name part.** `[P]` The Off-limits boundary reaches
-  every entity that shares a protected whole name, and every word of three letters or more in those entities' names
-  and aliases became a name part. One alias the resolver learned from one AI-chat message, "the <product name> App"
-  on a product that shared the whole name of an Off-limits entry, made "the" a part. A part withholds where it is
-  written capitalised, and a three-letter part through its pet-name forms in any case. So every sentence that opened
-  with "The", and every sentence with "they" or "them" in it, was withheld. On one live node every share answer from
-  that moment on ended `answer_protected`: a community app's polls went from 6 of 6 answered to 0 of 6.
-  `NEVER_NAME_PARTS` (`entity_boundary.py`) leaves eleven words out of the parts and short words: "the", "and",
-  "for", "from", "with", "into", "onto", "this", "that", "these", "those". Nothing else changes. Whole names and
-  aliases still match as before, including an alias that is one of these words. Every other word of a name is still
-  a part, including given names that are also English words ("Will", "May", "Can"). That is why the genitive rule's
-  `_FUNCTION_WORDS` list is not used. The boundary revision already digests the parts, so it moves only on a node
-  whose parts held one of these words, and no other node re-qualifies anything. A common noun in such an alias
-  ("App") is still a part, pending the owner's ruling.
+- **Only a person's names withhold word by word; "the" is never a word of a name.** `[P]` The Off-limits boundary
+  reaches every entity that shares a protected whole name, and every word of three letters or more in those
+  entities' names and aliases withheld on its own. One alias the resolver learned from one AI-chat message, "the
+  <product name> App" on a product that shared the whole name of an Off-limits entry, made "the" and "app" words of a
+  protected name. A word withholds where it is written capitalised, and a three-letter word through its pet-name
+  forms in any case. So every sentence that opened with "The", and every sentence with "they" or "them" in it, was
+  withheld. On one live node every share answer from that moment on ended `answer_protected`: a community app's polls
+  went from 6 of 6 answered to 0 of 6.
+  - **Owner's ruling (DR-82): only people's names withhold word by word.** A product, organisation, work, place,
+    goal or topic now withholds on a whole name or alias only (`PERSON_TYPES`, `word_by_word`, `worded`). A name of
+    one word is whole, so it keeps its part and its forms. An entity whose kind is not known (no `entity_type`
+    column, an Off-limits entry with no entity, a merge tombstone) is read as a person. The kind is read through the
+    boundary's recorded table read (`_table(..., optional={"entity_type"})`), so the review pass's replay (NR186)
+    still sees every read.
+  - **In every name, eleven words are never a word of it** (`NEVER_NAME_PARTS`): "the", "and", "for", "from",
+    "with", "into", "onto", "this", "that", "these", "those". A learned alias of a person ("the Landlord") must not
+    make "The" a name. A whole alias that is one of these words is still a protected term.
+  - **Not taken: a full English stop-word list.** On the owner's node, 29 of the 286 words of three letters or more
+    on a standard list are words of people's names, among them given names ("Bill", "Will", "Can"). The list would
+    release those people. The genitive rule's `_FUNCTION_WORDS` is not used for the same reason.
+  - The boundary revision already digests the words of names, so it moves only on a node whose closure reached a
+    non-person name of more than one word or one of the eleven words. No other node re-qualifies anything.
 
 ## [1.5.68] — 2026-12-09
 
