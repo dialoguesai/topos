@@ -9,6 +9,28 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Fixed
+- **A mark never moves an Off-limits entry off the entity it protects.** `[P]` There is one entry per normalized
+  name, and a mark finds its entry by the name the marked entity resolves to. Marking a second entity with the same
+  whole name as an entry answered "already Off-limits" and re-pointed the entry's `entity_id` to the second entity.
+  That happened through the graph card's switch on that entity, through adding the name again, and through an owner
+  split. The first entity, still in the graph, lost its id-level protection (`derived_scrub.is_entity_protected`, and
+  every id join), and nothing told the owner. Sharing still withheld it by name. Confirmed 10 Dec 2026 on a
+  temporary database.
+  - **A mark by the other entity's id is refused** (`SameNameEntryError`, a `ValueError`: 400 on both owner doors).
+    The words name the entry and say how to make the two one Off-limits identity: link them (merge and keep
+    Off-limits). Nothing is written and no clean-up runs.
+  - **A mark by the name reaches that entry, and the entry keeps its entity.** It sets the tier and the note as
+    before. It reads that entity's names, not the names of whichever same-name entity the lookup found first (the
+    name index orders a tie by entity type).
+  - **An owner split** (`consolidation.split_surface`) that would mint an entity under such a name is refused and
+    rolled back whole. Before, the new entity took the entry over.
+  - **Unchanged:** an entry with no entity, or whose entity is gone, binds the marked entity, as `bind_entity_id`
+    and `rebind_dead_entity_ids` do. The upgrade's carry step finds a same-name entry by name first and only adds
+    names to it, so it never reaches the refusal.
+  - **Not offered:** any way to release a same-name entity from the name match. **Not taken:** protecting both ids
+    on one entry. That needs a second id column and a change to every reader of an entry's id (proposed DR-84).
+
 ## [1.5.69] — 2026-12-10
 
 ### Fixed
