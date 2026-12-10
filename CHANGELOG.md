@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.69] — 2026-12-10
+
 ### Fixed
 - **Only a person's names withhold word by word; "the" is never a word of a name.** `[P]` The Off-limits boundary
   reaches every entity that shares a protected whole name, and every word of three letters or more in those

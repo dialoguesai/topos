@@ -1,6 +1,6 @@
 """Topos Control Plane Version Information."""
 
-__version__ = "1.5.68"
-__version_info__ = (1, 5, 68)
+__version__ = "1.5.69"
+__version_info__ = (1, 5, 69)
 
 __all__ = ["__version__", "__version_info__"]
