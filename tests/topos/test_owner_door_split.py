@@ -209,6 +209,21 @@ async def test_an_unattested_socket_peer_is_refused_on_every_dangerous_type(spli
 
 
 @pytest.mark.asyncio
+async def test_merge_and_keep_off_limits_is_the_same_confirmed_change(split_on, socket_dir, probe) -> None:
+    """The owner's "merge and keep Off-limits" is a flag on `signal_entity_merge` (no new type, no new route): an
+    unattested socket peer that asks for it is refused before the handler runs, exactly as for any merge."""
+    seen = probe("signal_entity_merge")
+    out = await _on_socket("signal_entity_merge", UNATTESTED, entity_id="ent_keep", absorb_entity_id="ent_absorb",
+                           keep_off_limits=True)
+    _refused(out, "signal_entity_merge")
+    assert seen == []
+    from topos import owner_door_routes
+
+    rule = owner_door_routes.lookup("POST", "/v1/signal/entities/ent_keep/merge")
+    assert rule.verdict == owner_door_routes.DANGEROUS and rule.body_rule is None   # no body makes it pass
+
+
+@pytest.mark.asyncio
 async def test_the_owner_agent_hears_its_own_refusal_first(split_on, socket_dir, probe) -> None:
     seen = probe("create_routine")
     out = await _on_socket("create_routine", UNATTESTED, principal=OWNER_AGENT)

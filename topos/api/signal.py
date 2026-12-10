@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from ..auth import require_api_key, resolve_request_principal
 from ..features.signal.service import get_signal_service
@@ -674,6 +674,9 @@ async def split_entity_surface(
 
 class EntityMergeBody(BaseModel):
     absorb_entity_id: str = Field(..., min_length=1, max_length=80)
+    # The owner's explicit "merge and keep Off-limits" (consolidation.merge_entity_pair). Absent or false: a merge of
+    # an Off-limits entity with one that is not refuses (400), as before.
+    keep_off_limits: StrictBool = False
 
 
 @router.post("/entities/{entity_id}/merge")
@@ -691,10 +694,12 @@ async def merge_entity_into(
 
     _entities_conn()  # fail fast with 503 before spawning the worker
     absorb_entity_id = body.absorb_entity_id
+    keep_off_limits = body.keep_off_limits is True
 
     def _merge():
         try:
-            return merge_entity_pair(_entities_conn(), entity_id, absorb_entity_id)
+            return merge_entity_pair(_entities_conn(), entity_id, absorb_entity_id,
+                                     keep_off_limits=keep_off_limits)
         finally:
             close_thread_db_connection()
 

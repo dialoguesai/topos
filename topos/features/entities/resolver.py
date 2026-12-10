@@ -1071,8 +1071,17 @@ class EntityResolver:
 
     # ------------------------------------------------------- owner tooling
 
-    def merge_entities(self, keep_id: str, absorb_id: str) -> None:
-        """Reversible merge: absorb aliases/identifiers/mentions into keep_id."""
+    def merge_entities(self, keep_id: str, absorb_id: str, *, keep_off_limits: bool = False) -> List[Dict[str, Any]]:
+        """Reversible merge: absorb aliases/identifiers/mentions into keep_id.
+
+        `keep_off_limits` is the owner's explicit "merge and keep Off-limits" (`consolidation.merge_entity_pair`; the
+        owner's principle of 10 Dec 2026: linked means the same identity, so the same Off-limits setting). Across a
+        protection boundary the merge then goes ahead and the merged entity is Off-limits: the entry of the protected
+        side follows the survivor (`_remap_derivation_corpus` repoints an absorbed side's entry) and gains the other
+        side's names in the same write (`BlackholeStore.follow_merge`). Protection is never dropped by a merge. Without
+        it, a merge across the boundary refuses as before. Returns each entry that followed (empty for every other
+        merge); the caller owes its clean-up once this commits.
+        """
         keep = self._conn.execute(
             "SELECT aliases_json, identifiers_json, entity_type FROM entities WHERE entity_id=?",
             (keep_id,),
@@ -1104,13 +1113,30 @@ class EntityResolver:
 
         keep_protected = is_entity_protected(self._conn, str(keep_id))
         gone_protected = is_entity_protected(self._conn, str(absorb_id))
-        if keep_protected != gone_protected:
+        if keep_protected != gone_protected and not keep_off_limits:
             raise ValueError(
                 "cannot merge a black-holed entity with an unprotected one "
                 f"(keep={keep_id!r} protected={keep_protected}, "
                 f"absorb={absorb_id!r} protected={gone_protected}). "
                 "Protect both or lift the black hole first."
             )
+        # The one side that is Off-limits, and the other side's names, which its entry gains (keep_off_limits only).
+        follow = None
+        if keep_protected != gone_protected:
+            if keep_protected:
+                follow = (str(keep_id), [gone[0], *json.loads(gone[1] or "[]")], str(gone[0] or ""))
+            else:
+                plain = self._conn.execute(
+                    "SELECT canonical_name FROM entities WHERE entity_id=?", (keep_id,)).fetchone()
+                follow = (str(absorb_id), [plain[0] if plain else "", *json.loads(keep[0] or "[]")],
+                          str(plain[0] if plain else ""))
+            from ..lifecycle.blackhole import BlackholeStore
+
+            entries = [record["blackhole_id"] for record in BlackholeStore(self._conn).list()
+                       if record["entity_id"] == follow[0]]
+            if not entries:   # protected by id, yet no entry names it: refuse before any write
+                raise ValueError("keep_off_limits: the protected side's Off-limits entry could not be found")
+            follow = (*follow, entries)
         aliases = list(
             dict.fromkeys(
                 json.loads(keep[0] or "[]") + [gone[0]] + json.loads(gone[1] or "[]")
@@ -1160,4 +1186,12 @@ class EntityResolver:
                                    name=str(gone[0] or ""), aliases=json.loads(gone[1] or "[]"),
                                    identifiers=json.loads(gone[2] or "[]"))
             self._conn.execute("DELETE FROM entities WHERE entity_id=?", (absorb_id,))
+            followed: List[Dict[str, Any]] = []
+            if follow is not None:
+                # After the remap (an absorbed side's entry now names keep_id), in the same write and commit.
+                _protected_id, names, merged_name, entries = follow
+                store = BlackholeStore(self._conn)
+                for entry_id in entries:
+                    followed.append(store.follow_merge(entry_id=entry_id, names=names, merged_name=merged_name))
             commit_connection(self._conn)
+        return followed

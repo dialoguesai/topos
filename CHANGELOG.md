@@ -9,6 +9,26 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+### Added
+- **The owner's entity card says whether sharing treats an entity as Off-limits, and why.** `[P]` An entity that is
+  not on the Off-limits list can still be withheld from every share: the closure reaches it through a merge, an
+  alias, or the same whole name as an entry (9 Dec: a product that shares a work of art's name was withheld, and the
+  owner could not see why). The owner's own entity read (`get_entity_detail` when its guard sees everything) now
+  carries `off_limits`: `effective`, `listed`, the `reason` of the first step (`listed`, `merged`, `alias`,
+  `same_name`), the `name` it matched, `via` (the entity, merge, contact or entry that name came from), the `entry`
+  the chain starts from and `steps`. For the same name it adds `link` (the entity to link it into, same kind) or
+  `link_refused` (`different_kind`, `no_entity`). It is read from the very closure a share builds
+  (`EntityBoundary(explain=True)`), built afresh per read and kept by nobody (DR-19); no other caller gets the key
+  (DR-18). It costs one closure build per owner card open: about 0.8 s on a node with 26 thousand entities and 11
+  entries. A list it cannot read answers `{"effective": null, "unavailable": true}`.
+- **"Merge and keep Off-limits".** `[P] [E:entities]` A merge where one side is Off-limits was always refused. The
+  owner may now ask for it explicitly: `keep_off_limits: true` (a strict boolean on the HTTP body and the relay
+  payload; anything else is false) on `signal_entity_merge` / `POST /v1/signal/entities/{id}/merge`. The merged
+  entity is Off-limits: the protected side's entry follows it, gains the other side's names, and its clean-up runs
+  again (an entry carried and waiting stays waiting, with no clean-up). The merge is one transaction: nothing is
+  written if the entry cannot follow. Without the flag the node refuses as before. Both doors keep the owner
+  confirmation gate.
+
 ## [1.5.68] — 2026-12-09
 
 ### Changed
