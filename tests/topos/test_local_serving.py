@@ -887,3 +887,52 @@ def test_limits_follow_the_hosts_measured_speed():
     assert ls.first_token_limit(SMALL, 1500) == pytest.approx(ls.SPEED_MARGIN * (200 + 300))
     assert ls.first_token_limit(SMALL, 15000) == ls.FIRST_TOKEN_MAX_S
     assert ls.stall_limit(SMALL) == pytest.approx(ls.SPEED_MARGIN * ls.STALL_TOKENS / 0.1)
+
+
+def test_queue_clock_is_per_request_and_stops_at_dispatch(monkeypatch):
+    """A waiting request records its own node hold, independently of execution."""
+    from time import monotonic
+
+    async def pair():
+        first, second = {}, {}
+        body = {"model": BIG, "prompt": "fixture"}
+        async def waiter():
+            async with ls.request_async(body, admission_timings=second):
+                measured = second["node_queue_ms"]
+                await asyncio.sleep(0.025)
+                assert second["node_queue_ms"] == measured
+        monkeypatch.setattr(ls, "POLL_SECONDS", 0.005)
+        async with ls.request_async(body, admission_timings=first):
+            task = asyncio.create_task(waiter())
+            started = monotonic()
+            while len(ls._held) != 1:
+                if task.done():
+                    await task
+                assert monotonic() - started < 2
+                await asyncio.sleep(0.001)
+            await asyncio.sleep(0.035)
+            assert not second
+        await task
+        assert 0 <= first["node_queue_ms"] < second["node_queue_ms"]
+        assert second["node_queue_ms"] >= 30
+        assert "node_queue_ms" not in body
+
+    asyncio.run(pair())
+
+
+def test_cancelling_a_waiter_does_not_publish_admission_time():
+    async def pair():
+        timing = {}
+        body = {"model": BIG, "prompt": "fixture"}
+        async def waiter():
+            async with ls.request_async(body, admission_timings=timing):
+                pytest.fail("cancelled waiter reached the provider")
+        async with ls.request_async(body):
+            task = asyncio.create_task(waiter())
+            await asyncio.sleep(0)
+            assert len(ls._held) == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not ls._held and not timing
+    asyncio.run(pair())
