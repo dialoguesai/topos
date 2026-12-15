@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from ..storage.db.migrations.routine_checkpoints_v1 import create_routine_checkpoints
 from ..storage.db.write_gate import commit_connection, with_db_write
 
 logger = logging.getLogger("topos.routines.schema")
@@ -82,3 +83,4 @@ def _ensure_routines_tables(conn: sqlite3.Connection) -> None:
         ON routine_runs (routine_id, status)
         """
     )
+    create_routine_checkpoints(conn)

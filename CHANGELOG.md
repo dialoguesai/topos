@@ -9,6 +9,11 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.70] — 2026-12-15
+
+- [S1] [P] The owner node records completed routine operations and checks cancellation before admitting the next operation. With a compatible Control Plane, eligible local read-only routines yield to waiting interactive requests between operations by default. A restart can resume saved work. An unacknowledged operation stays held to avoid duplicate execution. Two new SQLite tables store checkpoints. Existing routine definitions and run history require no backfill.
+- [O] Local generation timings now report node admission wait separately from model execution.
+
 ## [1.5.69] — 2026-12-10
 
 ### Fixed

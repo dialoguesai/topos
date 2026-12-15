@@ -636,7 +636,8 @@ def request(body: Dict[str, Any], *, limit: Optional[float] = None):
 
 
 @contextlib.asynccontextmanager
-async def request_async(body: Dict[str, Any], *, limit: Optional[float] = None):
+async def request_async(body: Dict[str, Any], *, limit: Optional[float] = None,
+                        admission_timings: Optional[Dict[str, Any]] = None):
     """``request`` for a coroutine: the hold awaits, so it never stops the loop."""
     ticket = _Ticket(body, limit)
     ticket.hold()
@@ -645,6 +646,8 @@ async def request_async(body: Dict[str, Any], *, limit: Optional[float] = None):
         with _span(ticket) as span:
             while not ticket.try_send():
                 await asyncio.sleep(POLL_SECONDS)
+            if admission_timings is not None and ticket.sent is not None:
+                admission_timings["node_queue_ms"] = round((ticket.sent - ticket.arrived) * 1000, 1)
             ticket.opened(span)
             try:
                 yield ticket.body

@@ -1659,6 +1659,14 @@
       ]
     },
     {
+      "version": "1.5.70",
+      "summary": "Owner-node routine checkpoints and local generation queue timing.",
+      "steps": [],
+      "notes": [
+        "Migration 93 creates two checkpoint tables. No backfill or model calls. The companion Control Plane enables automatic yielding for eligible owner routines."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

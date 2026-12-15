@@ -196,6 +196,8 @@ async def handle_get_routine_run_by_id(message: Dict[str, Any]) -> Optional[Dict
     row = await run_db_read(routines_store.get_run_for_execution, run_id)
     if not row:
         return {"id": req_id, "status": "error", "error": "Run not found"}
+    # Internal execution capability, including for routines created on older nodes.
+    row["native_hop_protocol"] = 1
     return {"id": req_id, "status": "ok", "payload": {"run": row}}
 
 @handles("create_routine_run")
@@ -363,3 +365,23 @@ async def handle_advance_routine_next_run_at(message: Dict[str, Any]) -> Optiona
         return {"id": req_id, "status": "error", "error": "routine_id required"}
     await run_db_write(routines_store.advance_next_run_at, routine_id, next_run_at=next_run_at)
     return {"id": req_id, "status": "ok", "payload": {"advanced": True}}
+
+
+@handles("advance_routine_step", owner_only=True)
+async def handle_advance_routine_step(message: Dict[str, Any]) -> Dict[str, Any]:
+    from ...routines.steps import advance
+
+    pl = message.get("payload") or {}
+    try:
+        if pl.get("action") in ("open_hops", "claim_hop", "finish_hop"):
+            from ...routines.hops import advance_hop
+            receipt = await run_db_write(advance_hop, engine_id=pl.get("engine_id"), run_id=pl.get("run_id"),
+                                         action=pl["action"], fields=pl)
+            return {"id": message.get("id"), "status": "ok", "payload": receipt}
+        receipt = await run_db_write(
+            advance, engine_id=pl.get("engine_id"), run_id=pl.get("run_id"),
+            action=pl.get("action"), token=pl.get("token"), output=pl.get("output"),
+        )
+        return {"id": message.get("id"), "status": "ok", "payload": receipt}
+    except ValueError as exc:
+        return {"id": message.get("id"), "status": "error", "error": str(exc)}

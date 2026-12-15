@@ -639,6 +639,11 @@ async def handle_llm_generation(message: Dict[str, Any]) -> Optional[Dict[str, A
             result = await get_services().llm.generate(
                 payload, on_delta=on_delta, on_protocol=on_protocol
             )
+        timings = (result or {}).get("timings")
+        if isinstance(timings, dict) and "node_queue_ms" in timings:
+            stages = {key: value for key in ("node_queue_ms", "load_ms", "prefill_ms", "decode_ms")
+                      if type(value := timings.get(key)) in (int, float)}
+            logger.info("llm_generation timings: id=%s stages_ms=%s", req_id, stages)
         logger.info(
             "llm_generation done: id=%s model=%r output_chars=%d elapsed_s=%.1f wall_s=%.1f",
             req_id,

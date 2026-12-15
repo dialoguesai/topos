@@ -194,7 +194,8 @@ async def _ollama_generate(payload: Dict[str, Any]) -> Dict[str, Any]:
     clocks = {"model": model, "stream": False, "started": started, "wall_started": wall_started}
     try:
         # One context per model, counted in flight for the host watchdog (topos/local_serving.py).
-        async with local_serving.request_async(body) as body:
+        admission_timings: Dict[str, Any] = {}
+        async with local_serving.request_async(body, admission_timings=admission_timings) as body:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 r = await client.post(f"{base}/api/generate", json=body)
                 if (
@@ -262,7 +263,7 @@ async def _ollama_generate(payload: Dict[str, Any]) -> Dict[str, Any]:
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
         }
-    timings = _ollama_timings(data)
+    timings = {**_ollama_timings(data), **admission_timings}
     if timings:
         usage = {**usage, "timings": timings}
     return {"output": text, "model": resp_model, "usage": usage, "timings": timings}
@@ -443,7 +444,8 @@ async def _ollama_stream_generate(
     hb_task = asyncio.create_task(_heartbeats()) if on_protocol is not None else None
     # One context per model, counted in flight for the host watchdog (topos/local_serving.py).
     # The node may hold the request until the host can serve this model; the heartbeats say "loading" meanwhile.
-    serving = local_serving.request_async(body)
+    admission_timings: Dict[str, Any] = {}
+    serving = local_serving.request_async(body, admission_timings=admission_timings)
     try:
         body = await serving.__aenter__()
     except BaseException:
@@ -542,6 +544,7 @@ async def _ollama_stream_generate(
     # output/model/usage (homeLlmStream.ts:415), and the control plane passes
     # the payload through verbatim (_final_payload, llm_generation_sse.py:353),
     # so timings reach the UI with NO control-plane change.
+    timings.update(admission_timings)
     if timings:
         result["usage"] = {**usage, "timings": timings}
         result["timings"] = timings
