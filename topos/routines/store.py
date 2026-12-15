@@ -575,12 +575,19 @@ def update_run(conn, run_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, A
         payload = _json_load(data.get("payload_json"))
         if "shared_worker" in patch:
             raise ValueError("STEP_PROGRESS_IS_NODE_OWNED")
+        if data["status"] == "cancelled":
+            return _run_row_to_api(data)
         if payload.get("shared_worker"):
             if data["status"] not in ACTIVE_RUN_STATUSES:
                 return _run_row_to_api(data)
-            if patch.get("status") in {"running", "completed"}:
+            native = payload["shared_worker"].get("mode") == "native"
+            if native and patch.get("status") == "completed" and payload["shared_worker"]["phase"] != "ready":
+                raise ValueError("STEP_STILL_EXECUTING")
+            if patch.get("status") == "running" or (not native and patch.get("status") == "completed"):
                 raise ValueError("STEP_PROGRESS_IS_NODE_OWNED")
         payload.update(patch)
+        if (payload.get("shared_worker") or {}).get("mode") == "native" and patch.get("status") == "completed":
+            payload["shared_worker"]["phase"] = "done"
         now = _now_iso()
         payload["updated_at"] = now
         status = str(payload.get("status") or data.get("status") or "queued")

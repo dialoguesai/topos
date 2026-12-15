@@ -94,3 +94,13 @@ def _ensure_routines_tables(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS routine_hop_receipts (
+            run_id TEXT NOT NULL REFERENCES routine_runs(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL,
+            token TEXT NOT NULL,
+            receipt TEXT,
+            PRIMARY KEY(run_id, ordinal)
+        )
+    """)
