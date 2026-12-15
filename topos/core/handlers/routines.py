@@ -363,3 +363,18 @@ async def handle_advance_routine_next_run_at(message: Dict[str, Any]) -> Optiona
         return {"id": req_id, "status": "error", "error": "routine_id required"}
     await run_db_write(routines_store.advance_next_run_at, routine_id, next_run_at=next_run_at)
     return {"id": req_id, "status": "ok", "payload": {"advanced": True}}
+
+
+@handles("advance_routine_step", owner_only=True)
+async def handle_advance_routine_step(message: Dict[str, Any]) -> Dict[str, Any]:
+    from ...routines.steps import advance
+
+    pl = message.get("payload") or {}
+    try:
+        receipt = await run_db_write(
+            advance, engine_id=pl.get("engine_id"), run_id=pl.get("run_id"),
+            action=pl.get("action"), token=pl.get("token"), output=pl.get("output"),
+        )
+        return {"id": message.get("id"), "status": "ok", "payload": receipt}
+    except ValueError as exc:
+        return {"id": message.get("id"), "status": "error", "error": str(exc)}

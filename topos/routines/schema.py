@@ -82,3 +82,15 @@ def _ensure_routines_tables(conn: sqlite3.Connection) -> None:
         ON routine_runs (routine_id, status)
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS routine_step_results (
+            run_id TEXT NOT NULL REFERENCES routine_runs(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL,
+            claim TEXT NOT NULL,
+            output TEXT,
+            PRIMARY KEY(run_id, ordinal),
+            UNIQUE(run_id, claim)
+        )
+        """
+    )
