@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from ..storage.db.migrations.routine_checkpoints_v1 import create_routine_checkpoints
 from ..storage.db.write_gate import commit_connection, with_db_write
 
 logger = logging.getLogger("topos.routines.schema")
@@ -82,25 +83,4 @@ def _ensure_routines_tables(conn: sqlite3.Connection) -> None:
         ON routine_runs (routine_id, status)
         """
     )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS routine_step_results (
-            run_id TEXT NOT NULL REFERENCES routine_runs(id) ON DELETE CASCADE,
-            ordinal INTEGER NOT NULL,
-            claim TEXT NOT NULL,
-            output TEXT,
-            PRIMARY KEY(run_id, ordinal),
-            UNIQUE(run_id, claim)
-        )
-        """
-    )
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS routine_hop_receipts (
-            run_id TEXT NOT NULL REFERENCES routine_runs(id) ON DELETE CASCADE,
-            ordinal INTEGER NOT NULL,
-            fingerprint TEXT NOT NULL,
-            token TEXT NOT NULL,
-            receipt TEXT,
-            PRIMARY KEY(run_id, ordinal)
-        )
-    """)
+    create_routine_checkpoints(conn)
