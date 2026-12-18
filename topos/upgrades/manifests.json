@@ -1667,6 +1667,14 @@
       ]
     },
     {
+      "version": "1.5.71",
+      "summary": "Optional review of trusted owner claims and chronological Earshot checks.",
+      "steps": [],
+      "notes": [
+        "The owner-only claim card exposes the existing trust flag. Pending Earshot turns run oldest first and new conversation batches carry validated authorship into fact extraction. Existing checks and labels are preserved. No migration, replay or extra model calls."
+      ]
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

@@ -9,6 +9,11 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.71] — 2026-12-18
+
+- [P] Calibrate can now show when Topos took an owner claim at their word. The owner-only card includes the stored trust flag, and the owner can still add a personal verdict.
+- [O] Pending Earshot turns are checked oldest first. A deferred turn holds later turns from the same recording. Conversation fact extraction now receives the parser's validated authorship flag.
+
 ## [1.5.70] — 2026-12-15
 
 - [S1] [P] The owner node records completed routine operations and checks cancellation before admitting the next operation. With a compatible Control Plane, eligible local read-only routines yield to waiting interactive requests between operations by default. A restart can resume saved work. An unacknowledged operation stays held to avoid duplicate execution. Two new SQLite tables store checkpoints. Existing routine definitions and run history require no backfill.
