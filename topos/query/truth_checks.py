@@ -1164,7 +1164,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
         f"SELECT c.check_id, c.record_table, c.record_id, c.source, c.category, c.claim_text, c.verdict, "
         f"c.cited_refs_json, c.latency_ms, l.label, l.note, {evidence_ok}, {dismissed}, {col('contradicted')}, "
         f"COALESCE({col('group_override')}, {col('claim_key')}), {col('polarity')}, {col('reading_json')}, "
-        f"c.reason, {col('due_at')}, COALESCE({col('said_at')}, c.created_at) FROM {CHECKS_TABLE} c "
+        f"c.reason, {col('due_at')}, {col('trusted')}, COALESCE({col('said_at')}, c.created_at) FROM {CHECKS_TABLE} c "
         f"LEFT JOIN {LABELS_TABLE} l ON l.check_id = c.check_id{join} "
         f"WHERE c.claim_text IS NOT NULL AND c.verdict != 'not_checkable'{where}").fetchall()
     # Newest utterance first (the record's own time; the check's time for a row stored without one), read by the one
@@ -1176,7 +1176,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
     cards: List[Dict[str, Any]] = []
     faces: Dict[Any, Dict[str, Any]] = {}  # group -> its card, once one row of it has a live record
     for (check_id, table, record_id, source, category, claim_text, verdict, refs_json, latency, label, note, ok,
-         reason, against, key, polarity, reading_json, why, due_at, _when) in rows:
+         reason, against, key, polarity, reading_json, why, due_at, trusted, _when) in rows:
         group = (str(key), int(polarity)) if key is not None and polarity is not None else ("row", check_id)
         face = faces.get(group)
         if face is not None:
@@ -1202,7 +1202,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
             "verdict": verdict, "cited": list(_cited(conn, refs_json)), "latency_ms": latency, "label": label,
             "note": note, "evidence_ok": None if ok is None else bool(ok),
             "relevance": "dismissed" if reason else ("relevant" if label else None), "dismiss_reason": reason,
-            "contradicted": bool(against),
+            "contradicted": bool(against), "trusted": bool(trusted),
             "polarity": int(polarity) if polarity is not None else None, "kind": kind, "check_ids": [],
             "restated": ({"count": info["count"], "distinct_days": info["distinct_days"], "first": info["first"], "last": info["last"]}
                          if info else {"count": 1, "distinct_days": 1, "first": said_at, "last": said_at}),

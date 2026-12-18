@@ -870,6 +870,48 @@ def test_an_installed_transcript_sources_owner_lines_are_checked_as_transcripts(
     assert (request.source_kind, request.speaker_is_owner) == ("transcript", True)
 
 
+def test_earshot_takes_the_oldest_turns_across_batches(node, monkeypatch):
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    for index in (3, 1, 2):
+        add_message(node.conn, f"recording:{index}", f"I finished section {index} of the garden shed.",
+                    at=ago(hours=4 - index), source_id=source, from_self=True, conversation_id="recording")
+    node.conn.commit()
+    turn_on(node.conn, sources=["transcripts"])
+    recorder = Recorder()
+    monkeypatch.setattr(lane, "_verify", recorder)
+
+    first_batch = lane.owed(node.conn, ["transcripts"], 2)
+    assert first_batch == [["conversation_messages", "recording:1"], ["conversation_messages", "recording:2"]]
+    run_job({"records": first_batch})
+    assert lane.owed(node.conn, ["transcripts"], 2) == [["conversation_messages", "recording:3"]]
+    assert [request.statement for request in recorder.requests] == [
+        "I finished section 1 of the garden shed.",
+        "I finished section 2 of the garden shed.",
+    ]
+
+
+def test_earshot_turns_wait_for_a_deferred_earlier_turn_in_the_same_recording(node):
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    add_message(node.conn, "a:1", "I framed the garden shed.", at=ago(hours=3),
+                source_id=source, from_self=True, conversation_id="recording-a")
+    add_message(node.conn, "a:2", "I painted the garden shed.", at=ago(hours=2),
+                source_id=source, from_self=True, conversation_id="recording-a")
+    add_message(node.conn, "b:1", "I bought hinges for the garden shed.", at=ago(hours=1),
+                source_id=source, from_self=True, conversation_id="recording-b")
+    node.conn.commit()
+    now = datetime.now(timezone.utc)
+    retry_at = datetime.fromisoformat(store.defer(node.conn, "conversation_messages", "a:1", "deadline", now=now))
+
+    assert lane.owed(node.conn, ["transcripts"], 10, now=now) == [["conversation_messages", "b:1"]]
+    assert lane.owed(node.conn, ["transcripts"], 10, now=retry_at) == [
+        ["conversation_messages", "a:1"],
+        ["conversation_messages", "a:2"],
+        ["conversation_messages", "b:1"],
+    ]
+
+
 # --- re-checks of unable rows -----------------------------------------------------------------------------------------
 def _engine():
     from topos.query import verify_v2
@@ -1420,3 +1462,53 @@ def test_the_trusted_claim_is_offered_as_evidence_for_the_next_one(node, monkeyp
     [evidence] = v2.owner_claim_evidence(v2.owner_claims(node.conn), later, datetime.now(timezone.utc) + timedelta(days=1),
                                          source_ref="journal_entries:j2")
     assert evidence["record_id"] == check_id and evidence["role"] == "authored"
+
+    [card] = store.claim_cards(node.conn)["cards"]
+    assert (card["check_id"], card["trusted"], card["label"]) == (check_id, True, None)
+    store.label_claim(node.conn, check_id, "false")
+    assert store.claim_cards(node.conn)["cards"] == []
+    assert v2.owner_claims(node.conn) == []
+
+
+def test_earshot_first_claim_and_later_contradiction_feed_self_coherence(node, monkeypatch):
+    from topos.dashboard.measurements import daily_measurements
+
+    monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", SHIPPED_OWNER_CLAIMS_ONLY)
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    first = "I have finished the garden shed."
+    later = "I have not finished the garden shed."
+    first_answer = _answer("no_evidence", claim=first)
+    later_answer = _answer("contradicted", claim=later)
+    period = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+    for answer in (first_answer, later_answer):
+        answer["reading"]["claims"][0].update(date_from=period, date_to=period)
+    monkeypatch.setattr(lane, "_verify", Recorder({first: first_answer, later: later_answer}))
+
+    def point():
+        now = datetime.now(timezone.utc)
+        today = now.date()
+        tomorrow = today + timedelta(days=1)
+        return daily_measurements(
+            node.conn, today.isoformat(), tomorrow.isoformat(), now=now, time_zone="UTC"
+        )["self_coherence"]["buckets"][0]
+
+    add_message(node.conn, "earshot:0", first, at=ago(hours=2), source_id=source, from_self=True)
+    add_message(node.conn, "earshot:1", later, at=ago(minutes=30), source_id=source)
+    node.conn.commit()
+    turn_on(node.conn, sources=["transcripts"])
+    owed = lane.owed(node.conn, ["transcripts"], 10)
+    assert owed == [["conversation_messages", "earshot:0"]]
+    run_job({"records": owed})
+    [retained] = checks(node.conn)
+    assert (retained["verdict"], retained["trusted"]) == ("no_evidence", 1)
+    single = point()
+    assert (single["eligible_claims"], single["score"], single["status"]) == (1, None, "insufficient")
+
+    add_message(node.conn, "earshot:2", later, at=ago(hours=1), source_id=source, from_self=True)
+    node.conn.commit()
+    run_job({"records": lane.owed(node.conn, ["transcripts"], 10)})
+    _, compared = checks(node.conn)
+    assert (compared["record_id"], compared["contradicted"], compared["trusted"]) == ("earshot:2", 1, None)
+    result = point()
+    assert (result["eligible_claims"], result["compared_claims"], result["tension_groups"], result["score"]) == (2, 2, 1, 0.0)

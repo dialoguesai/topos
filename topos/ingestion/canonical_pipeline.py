@@ -453,6 +453,8 @@ def canonicalize_normalized_batch(
                         or dataset_id,
                         "sender_type": staging.get("sender_type"),
                         "sender_id": None,
+                        # Carry the parser-validated flag, as in the stored row.
+                        "is_from_self": staging.get("is_from_self") is True,
                         "ts": staging.get("ts"),
                         "content": staging.get("content"),
                         "content_rendered": None,
