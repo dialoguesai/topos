@@ -27,6 +27,7 @@ owner deleted since stops appearing.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import statistics
 import uuid
@@ -472,9 +473,80 @@ def previous_turns(conn: sqlite3.Connection, record: Dict[str, Any], limit: int 
     return turns
 
 
+def synthetic_delivery(text: str) -> bool:
+    """TOPOS delivery probes have both a machine marker and a synthetic canary declaration."""
+    return bool(re.search(r"\bTOPOS-P0-\d{8}-\d{4}\b", text, re.I)
+                and re.search(r"\bsynthetic\b[^\n]{0,80}\bcanary\b", text, re.I))
+
+
+def trust_repairs(conn: sqlite3.Connection) -> Dict[str, str]:
+    """Pending automatic corrections. Never decide a disputed claim or replace an owner decision."""
+    if not tables_present(conn):
+        return {}
+    dismissed, join = _dismissal_join(conn)
+    corrections = {}
+    rows = conn.execute(
+        f"SELECT c.check_id, c.claim_text, c.verdict, c.contradicted, c.trusted, c.cited_refs_json, "
+        f"c.reason, c.record_table, c.record_id, c.due_at FROM {CHECKS_TABLE} c "
+        f"LEFT JOIN {LABELS_TABLE} l ON l.check_id=c.check_id{join} "
+        f"WHERE c.speaker_kind='owner' AND c.verdict!='not_checkable' AND l.check_id IS NULL "
+        f"AND {dismissed} IS NULL AND (c.claim_text LIKE '%TOPOS-P0-%' OR "
+        f"(c.verdict='no_evidence' AND NOT COALESCE(c.trusted,0) AND NOT COALESCE(c.contradicted,0)) "
+        f"OR c.source='journal')")
+    for cid, text, verdict, against, trusted, refs, reason, table, rid, due in rows:
+        record = load_record(conn, table, rid)
+        if not record or not record["owner"]:
+            continue
+        if synthetic_delivery(record["text"]) or synthetic_delivery(text or ""):
+            corrections[cid] = "synthetic_delivery"
+        elif (verdict == "no_evidence" and not trusted and not against and (text or "").strip()
+              and not due and (reason or "") != "contradicted" and not str(reason or "").startswith("waiting_until:")
+              and (refs or "[]").strip() == "[]"):
+            corrections[cid] = "trust"
+    return corrections
+
+
+def repair_trust(conn: sqlite3.Connection) -> Dict[str, int]:
+    """Local upgrade. Retain the record and check for deduplication, never create personal labels."""
+    if not tables_present(conn):
+        return {}
+    ensure_tables(conn)
+    with batched_writes(conn):
+        # Acquire SQLite's writer reservation before selecting unreviewed rows.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        changes = trust_repairs(conn)
+        for cid, action in changes.items():
+            if action == "trust":
+                conn.execute(f"UPDATE {CHECKS_TABLE} SET trusted=1 WHERE check_id=?", (cid,))
+            else:
+                conn.execute(f"UPDATE {CHECKS_TABLE} SET verdict='not_checkable', reason='not_checkable:synthetic_delivery', "
+                             "trusted=NULL, contradicted=NULL, cited_refs_json='[]' WHERE check_id=?", (cid,))
+    return {k: sum(a == k for a in changes.values()) for k in ("synthetic_delivery", "trust")}
+
+
 def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optional[Dict[str, Any]]:
     """A cited record's own text and source, read now; None when it no longer exists."""
-    if table in ("signal_objects", "verified_claim"):  # an owner label cited as evidence (verify_v2.LABELS_AS_EVIDENCE)
+    if table == CHECKS_TABLE:
+        earlier = _row(conn, CHECKS_TABLE, "check_id", record_id)
+        if not earlier or earlier["speaker_kind"] != "owner":
+            return None
+        original = load_record(conn, earlier["record_table"], earlier["record_id"])
+        if not original or not original["owner"]:
+            return None
+        return {"text": earlier["claim_text"] or "", "source": "Earlier claim"}
+    if table == "derived":
+        # Older retrieval rows lost their table name. Resolve only unambiguous references
+        # in the owner evidence sources. Never guess among colliding record IDs.
+        matches = [_cited_text(conn, name, record_id) for name in (
+            "conversation_messages", "journal_entries", "ai_chat_messages", "activity_events",
+            "transcript_segments", "location_events", "signal_objects")]
+        entity = _row(conn, "entities", "entity_id", record_id)
+        if entity:
+            matches.append({"source": "Entity", "text": str(entity.get("canonical_name") or "")})
+        live = [match for match in matches if match is not None]
+        return live[0] if len(live) == 1 else {"source": "derived", "text": ""}
+    if table in ("signal_objects", "verified_claim"):
         found = _row(conn, "signal_objects", "object_id", record_id)
         if found is None:
             return None
@@ -482,8 +554,16 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
             payload = json.loads(found.get("payload_json") or "{}")
         except ValueError:
             payload = {}
-        text = next((str(payload.get(k)) for k in ("object_value", "claim", "summary_text", "text")
-                     if isinstance(payload, dict) and payload.get(k)), "")
+        text = next((payload[k] for k in ("quote", "object_value", "claim", "summary_text", "text", "goal_text")
+                     if isinstance(payload, dict) and isinstance(payload.get(k), str) and payload[k].strip()), "")
+        if text.startswith("{"):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                text = next((value[k] for k in ("activity", "text", "description", "value", "item")
+                             if isinstance(value.get(k), str)), "")
         return {"text": text, "source": str(found.get("object_type") or "derived")}
     from ..storage.adapters.sqlite.stores import _NATIVE_ID_COL
 
@@ -494,6 +574,8 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
     if found is None:
         return None
     column = next((c for c in _TEXT_COLUMNS if found.get(c)), None)
+    if not column and table == "location_events":
+        column = "place_name"
     source = truth_source(table, found, conn) or str(found.get("source_id") or "") or table
     return {"text": str(found.get(column) or "") if column else "", "source": source}
 

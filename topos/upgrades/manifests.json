@@ -1675,6 +1675,28 @@
       ]
     },
     {
+      "version": "1.5.72",
+      "summary": "Repair owner trust and evidence previews. Check the event and period before reporting a contradiction.",
+      "steps": [
+        {
+          "id": "backfill-owner-claim-trust",
+          "kind": "derived_rebuild",
+          "title": "Restore trust on earlier unreviewed owner claims",
+          "why": "Early checks lack a trust flag. Skip reviewed claims and set aside marked synthetic delivery probes.",
+          "params": {
+            "targets": [
+              "owner_claim_trust"
+            ]
+          },
+          "idempotent": "Only missing trust flags and active synthetic checks qualify.",
+          "consent": "auto",
+          "cost": "One local scan of owner checks. No network or model calls.",
+          "order": 1
+        }
+      ],
+      "notes": []
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

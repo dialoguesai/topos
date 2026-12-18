@@ -1512,3 +1512,61 @@ def test_earshot_first_claim_and_later_contradiction_feed_self_coherence(node, m
     assert (compared["record_id"], compared["contradicted"], compared["trusted"]) == ("earshot:2", 1, None)
     result = point()
     assert (result["eligible_claims"], result["compared_claims"], result["tension_groups"], result["score"]) == (2, 2, 1, 0.0)
+
+
+def test_repair_preserves_decisions_and_excludes_delivery_probes(node, monkeypatch):
+    from topos.query import verify_v2 as v2
+
+    conn = node.conn
+    probe = "Synthetic guarded-writer canary TOPOS-P0-20260405-1102"
+    assert v2.gate(probe) == "synthetic_delivery"
+    assert not v2.gate("I wrote about synthetic canary tests today.")
+    texts = ["I finished painting the dining room.", "I finished painting the garage.", "I painted my room.",
+             "I painted my old shed.", probe, "I wrote a short essay."]
+    for i, text in enumerate(texts):
+        add_journal(conn, f"j{i}", text)
+    conn.commit()
+    turn_on(conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({text: _answer("no_evidence", claim=text) for text in texts}))
+    run_job({"records": [["journal_entries", f"j{i}"] for i in range(len(texts))]})
+    rows = {row["record_id"]: row for row in checks(conn)}
+    assert rows["j4"]["verdict"] == "not_checkable"
+    conn.execute("UPDATE truth_checks SET trusted=NULL, reading_json=NULL, claim_key=NULL")
+    conn.execute("UPDATE truth_checks SET verdict='no_evidence', trusted=1 WHERE record_id='j4'")
+    conn.execute("UPDATE truth_checks SET contradicted=1 WHERE record_id='j3'")
+    conn.execute("UPDATE truth_checks SET due_at='2027-01-01' WHERE record_id='j5'")
+    conn.commit()
+    store.label_claim(conn, rows["j1"]["check_id"], "false")
+    store.dismiss_claim(conn, rows["j2"]["check_id"], "private")
+    assert store.repair_trust(conn) == {"trust": 1, "synthetic_delivery": 1}
+    assert store.repair_trust(conn) == {"trust": 0, "synthetic_delivery": 0}
+    assert [r["record_id"] for r in checks(conn) if r["trusted"]] == ["j0"]
+    assert rows["j4"]["check_id"] not in [c["check_id"] for c in store.claim_cards(conn)["cards"]]
+    assert store.load_record(conn, "journal_entries", "j4")["text"] == probe
+    assert store._cited_text(conn, "truth_checks", rows["j0"]["check_id"])["text"] == texts[0]
+    assert store._cited_text(conn, "derived", "j0")["text"] == texts[0]
+    conn.execute("DELETE FROM journal_entries WHERE entry_id='j0'")
+    assert store._cited_text(conn, "truth_checks", rows["j0"]["check_id"]) is None
+
+
+def test_legacy_unkeyed_owner_claim_is_trusted_unless_waiting_or_unable():
+    record = {"owner": True, "table": "journal_entries", "record_id": "entry", "source": "journal"}
+    answer = {"claim": {"text": "I made a table."}, "verdict": "no_evidence"}
+    assert lane.check_row(record, answer, model=None)["trusted"]
+    for change in ({"claim": {}}, {"verdict": "unable"}, {"reason": "waiting_until:tomorrow"},
+                   {"claim": {"text": "I will make a table.", "kind": "intention"}}):
+        assert not lane.check_row(record, {**answer, **change}, model=None)["trusted"]
+
+
+def test_derived_preview_requires_a_unique_live_source():
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE signal_objects(object_id TEXT, object_type TEXT, payload_json TEXT)")
+    db.execute("INSERT INTO signal_objects VALUES ('x','fact',?)",
+               (json.dumps({"object_value": json.dumps({"activity": "Read one chapter."})}),))
+    assert store._cited_text(db, "derived", "x")["text"] == "Read one chapter."
+    db.execute("CREATE TABLE entities(entity_id TEXT, canonical_name TEXT)")
+    db.execute("INSERT INTO entities VALUES ('x', 'Unrelated record')")
+    assert not store._cited_text(db, "derived", "x")["text"]
+    db.close()
