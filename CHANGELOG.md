@@ -9,6 +9,12 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.72] — 2026-12-18
+
+- [D] Backfill missing default trust on unreviewed owner statements without evidence. Set aside marked synthetic delivery checks. Preserve source records, labels and dismissals.
+- [O] Require matching events, periods and mutually exclusive propositions before reporting a contradiction. Proposed conflicts get a separate check within the existing deadline.
+- [O] Resolve earlier statements and derived citations from live owner records for Calibrate previews.
+
 ## [1.5.71] — 2026-12-18
 
 - [P] Calibrate can now show when Topos took an owner claim at their word. The owner-only card includes the stored trust flag, and the owner can still add a personal verdict.

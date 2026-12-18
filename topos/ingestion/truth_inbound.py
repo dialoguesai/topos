@@ -519,7 +519,9 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
         "due_at": due_at_for(reading, said_at) if reading else None,
         # TRUST_FIRST: the owner's claim that nothing backed and nothing went against is taken as true.
         "trusted": bool(TRUST_FIRST and record["owner"] and verdict == "no_evidence" and not contradicted
-                        and claim_key is not None),
+                        and str(claim.get("text") or "").strip() and not cited
+                        and reason != "contradicted" and not str(reason or "").startswith("waiting_until:")
+                        and claim.get("kind") != "intention"),
     }
 
 

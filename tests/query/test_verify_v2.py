@@ -459,6 +459,8 @@ class KeyedChat(FakeChat):
     def __call__(self, system, user, schema, timeout, usage):
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return super().__call__(system, user, schema, timeout, usage)
+        if system == v2.CONFLICT_SYSTEM:
+            return {k: True for k in v2._CONFLICT_FIELDS}
         self.asked.append((system, user, schema))
         usage.add(10, 2)
         return self.reply if self.reply is not None else {str(n): lab for n, lab in self.labels.items()}
@@ -483,7 +485,7 @@ def test_a_keyed_judge_is_asked_for_one_label_per_excerpt_number_in_the_order_sh
 
 
 def test_a_keyed_judge_can_say_a_record_contradicts_and_a_number_it_leaves_out_counts_for_nothing():
-    out = run([rec(1, "authored")], KeyedChat(read_reply(), {1: "contradicts"}))
+    out = run([rec(1, "authored", day="2026-10-07")], KeyedChat(read_reply(), {1: "contradicts"}))
     assert out["verdict"] == "contradicted" and [e["ref"] for e in out["evidence"] if e.get("contradicts")] == ["journal_entries:r1"]
     for junk in ({}, {"2": "shows"}, {"1": 1}, ["shows"], "shows"):
         out = run([rec(1, "authored")], KeyedChat(read_reply(), reply=junk))
@@ -1365,8 +1367,11 @@ class ContraChat(FakeChat):
     def __init__(self, labels):
         super().__init__(read_reply(), labels)
         self.systems = []
+        self.conflict = {key: True for key in v2._CONFLICT_FIELDS}
 
     def __call__(self, system, user, schema, timeout, usage):
+        if system == v2.CONFLICT_SYSTEM:
+            return self.conflict
         if system not in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             self.systems.append(system)
         return super().__call__(system, user, schema, timeout, usage)
@@ -1385,7 +1390,7 @@ def test_contradictions_are_asked_for_only_in_an_opted_in_category(monkeypatch):
     assert out["verdict"] == "no_evidence" and all(s == v2.LABEL_SYSTEM for s in chat.systems)
     monkeypatch.setattr(v2, "CONTRADICTION_CATEGORIES", frozenset({"did"}))
     chat = ContraChat({1: "contradicts"})
-    out = run([rec(1, "authored")], chat)
+    out = run([rec(1, "authored", day="2026-10-07", text="I did not restyle the pinwheel sidebar.")], chat)
     assert out["verdict"] == "contradicted" and all(s == v2.LABEL_SYSTEM_CONTRA for s in chat.systems)
     assert [e["ref"] for e in out["evidence"] if e.get("contradicts")] == ["journal_entries:r1"]
 
@@ -1398,8 +1403,25 @@ def test_support_wins_over_contradiction_and_the_rules_still_apply(monkeypatch):
     # out of the claim's period: no contradiction (the words name a time, so the reader's period stands)
     yesterday = "I restyled the pinwheel sidebar yesterday."
     assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "no_evidence"
-    # With no time in the words the claim has no period (DATED_BY_WORDS), so the same older record contradicts it.
-    assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}))["verdict"] == "contradicted"
+    assert run([rec(1, "authored", day="2026-10-05")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "no_evidence"
+    # An older event cannot disprove an undated new activity.
+    assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}))["verdict"] == "no_evidence"
+    assert run([rec(1, "authored")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "contradicted"
+
+
+@pytest.mark.parametrize("missing", ["same_event", "same_period", "same_proposition", "incompatible"])
+def test_same_day_conflicts_must_be_about_the_same_mutually_exclusive_fact(missing):
+    chat = ContraChat({1: "contradicts"})
+    chat.conflict[missing] = False
+    out = run([rec(1, "authored", day="2026-10-07")], chat)
+    assert out["verdict"] == "no_evidence"
+    assert not any(e["cited"] for e in out["evidence"])
+
+
+def test_broken_conflict_check_is_not_default_trust():
+    chat = ContraChat({1: "contradicts"})
+    chat.conflict = {}
+    assert run([rec(1, "authored", day="2026-10-07")], chat)["verdict"] == "unable"
 
 
 # --- Two dates: SAID_LOCAL_DAY, DATED_BY_WORDS ---------------------------------------------------------------------------
