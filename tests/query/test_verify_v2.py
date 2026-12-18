@@ -38,6 +38,8 @@ class FakeChat:
             raise ModelUnavailable("http_503")
         time.sleep(self.delay)
         usage.add(10, 2)
+        if system == v2.SUPPORT_SYSTEM:
+            return {k: {"same_event": True, "same_period": True, "extent": "full"} for k in schema["required"]}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return self.read
         return {"labels": [{"n": n, "label": lab} for n, lab in self.labels.items()]}
@@ -112,10 +114,10 @@ def test_supported_with_role_and_both_calls_agreeing(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "ambient"), rec(2, "authored")], FakeChat(read_reply(), {1: "shows", 2: "shows"}))
     assert out["verdict"] == "supported" and out["cited_roles"] == ["ambient", "authored"]
-    assert out["claim"]["kind"] == "did_or_made" and out["usage"]["model_calls"] == 3
+    assert out["claim"]["kind"] == "did_or_made" and out["usage"]["model_calls"] == 4
     monkeypatch.setattr(v2, "AGREEMENT", False)
     out = run([rec(1, "ambient"), rec(2, "authored")], FakeChat(read_reply(), {1: "shows", 2: "shows"}))
-    assert out["verdict"] == "supported" and out["usage"]["model_calls"] == 2  # one look per claim
+    assert out["verdict"] == "supported" and out["usage"]["model_calls"] == 3
     assert set(out["timings_ms"]) >= {"gate", "read", "retrieve", "judge", "total"}
 
 
@@ -153,20 +155,20 @@ def test_effort_low_checks_the_main_claim_with_one_judge_call():
               "names": ["docs"], "date_from": "", "date_to": "", "as_written": ""}
     reply = read_reply(claims=[read_reply()["claims"][0], second])
     out = run([rec(1, "authored")], FakeChat(reply, {1: "shows"}), effort="low")
-    assert out["verdict"] == "supported" and out["effort"] == "low" and out["usage"]["model_calls"] == 2  # read + one order
+    assert out["verdict"] == "supported" and out["effort"] == "low" and out["usage"]["model_calls"] == 3
     assert len(out["claims"]) == 1 and out["stages"]["judge"]["orders"] == 1
     out = run([rec(1, "authored")], FakeChat(reply, {1: "shows"}), effort="high")
-    assert out["usage"]["model_calls"] == 3 and len(out["claims"]) == 2 and out["stages"]["judge"]["orders"] == 1  # read + one look per claim
+    assert out["usage"]["model_calls"] == 5 and len(out["claims"]) == 2 and out["stages"]["judge"]["orders"] == 1
 
 
 def test_agreement_switch_restores_two_orders_and_the_tie_break_at_effort_high(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat("shows"), effort="high")
     assert out["verdict"] == "supported" and out["stages"]["judge"]["orders"] == 2 and out["stages"]["judge"]["tiebroken"] == 1
-    assert out["usage"]["model_calls"] == 4
+    assert out["usage"]["model_calls"] == 5
     monkeypatch.setattr(v2, "AGREEMENT", False)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat("shows"), effort="high")
-    assert out["stages"]["judge"]["orders"] == 1 and out["stages"]["judge"]["tiebroken"] == 0 and out["usage"]["model_calls"] == 2
+    assert out["stages"]["judge"]["orders"] == 1 and out["stages"]["judge"]["tiebroken"] == 0 and out["usage"]["model_calls"] == 3
 
 
 def test_no_records_is_no_evidence():
@@ -288,7 +290,7 @@ class SplitChat(FakeChat):
         self.alone = alone
 
     def __call__(self, system, user, schema, timeout, usage):
-        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
             return super().__call__(system, user, schema, timeout, usage)
         usage.add(10, 2)
         excerpts = [l for l in user.splitlines() if l.startswith("[")]
@@ -302,7 +304,7 @@ def test_a_split_record_is_decided_by_one_call_on_it_alone(alone, verdict, reaso
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat(alone))
     assert out["verdict"] == verdict and out.get("reason") == reason
-    assert out["usage"]["model_calls"] == 4 and out["stages"]["judge"]["tiebroken"] == (1 if alone == "shows" else 0)
+    assert out["usage"]["model_calls"] == (5 if alone == "shows" else 4) and out["stages"]["judge"]["tiebroken"] == (1 if alone == "shows" else 0)
 
 
 def test_a_missing_dossier_is_not_materialised_when_the_path_must_not_write(monkeypatch):
@@ -432,7 +434,7 @@ class ListChat(FakeChat):
     """A judge that answers with the numbers of the showing excerpts (the endpoint's default reply shape)."""
 
     def __call__(self, system, user, schema, timeout, usage):
-        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
             return super().__call__(system, user, schema, timeout, usage)
         assert system == v2.LIST_SYSTEM and schema is v2.LIST_SCHEMA
         usage.add(10, 2)
@@ -444,7 +446,7 @@ def test_the_list_judge_counts_only_the_numbers_both_calls_name(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], ListChat(read_reply(), {1: "shows", 2: "related"}))
     assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1]
-    assert out["usage"]["model_calls"] == 3
+    assert out["usage"]["model_calls"] == 4
 
 
 class KeyedChat(FakeChat):
@@ -457,7 +459,7 @@ class KeyedChat(FakeChat):
         self.asked, self.reply = [], reply
 
     def __call__(self, system, user, schema, timeout, usage):
-        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
             return super().__call__(system, user, schema, timeout, usage)
         if system == v2.CONFLICT_SYSTEM:
             return {k: True for k in v2._CONFLICT_FIELDS}
@@ -584,7 +586,7 @@ def test_sharded_judge_labels_every_record_across_parallel_calls(monkeypatch):
     out = run(records, Recording(read_reply(), {1: "shows", 5: "shows", 3: "related"}))
     assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1, 5]
     assert sorted(seen) == [["1", "2"], ["2", "1"], ["3", "4"], ["4", "3"], ["5"], ["5"]]  # 3 shards, both orders each
-    assert out["usage"]["model_calls"] == 7
+    assert out["usage"]["model_calls"] == 8
 
 
 def test_a_grounded_fact_counts_alone_but_not_for_an_opinion():
@@ -709,7 +711,7 @@ def test_the_turn_is_supported_when_any_claim_is():
 
     class ByClaim(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+            if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
                 return super().__call__(system, user, schema, timeout, usage)
             usage.add(10, 2)
             return {"labels": [{"n": 1, "label": "shows" if "painted the fence" in user else "related"}]}  # the claim head
@@ -717,6 +719,8 @@ def test_the_turn_is_supported_when_any_claim_is():
     out = run([rec(1, "authored")], ByClaim(read_reply(claims=[main, other])))
     assert out["verdict"] == "supported" and [c["verdict"] for c in out["claims"]] == ["no_evidence", "supported"]
     assert out["claim"]["text"] == main["claim"] and out["category"] == "did" and out["evidence"][0]["cited"]
+    card = run([rec(1, "authored")], ByClaim(read_reply(claims=[main, other])), source_ref="journal_entries:original")
+    assert card["verdict"] == "no_evidence" and not card["evidence"][0]["cited"]
 
 
 @pytest.mark.parametrize("category, reason", [("meta", "about_the_call_itself"), ("world", "not_about_the_owner")])
@@ -988,7 +992,7 @@ class PolarityChat(FakeChat):
 def test_the_answer_carries_the_reading_and_a_stored_reading_makes_no_reader_call(monkeypatch):
     monkeypatch.setattr(v2, "READ_POLARITY", True)
     out = run([rec(1, "authored")], PolarityChat(read_reply(polarity="denies"), {1: "shows"}))
-    assert out["verdict"] == "supported" and out["claim"]["polarity"] == -1 and out["usage"]["model_calls"] == 2
+    assert out["verdict"] == "supported" and out["claim"]["polarity"] == -1 and out["usage"]["model_calls"] == 3
     reading = out["reading"]
     assert reading["category"] == "did" and [c["polarity"] for c in reading["claims"]] == ["denies"]
     assert set(reading["claims"][0]) == {"type", "subject", "reported_speech", "claim", "names", "date_from", "date_to", "as_written", "polarity"}
@@ -1000,7 +1004,7 @@ def test_the_answer_carries_the_reading_and_a_stored_reading_makes_no_reader_cal
 
     again = run([rec(1, "authored")], NoReader(None, {1: "shows"}), reading=reading)
     # The sentence names no time, so the stored reading's period is cleared on the re-check too (DATED_BY_WORDS).
-    assert again["verdict"] == "supported" and again["usage"]["model_calls"] == 1
+    assert again["verdict"] == "supported" and again["usage"]["model_calls"] == 2
     assert again["stages"]["read"] == {"claims": 1, "stored": True, "as_of_said": 1}
     assert again["reading"] == reading and again["claim"]["polarity"] == -1 and again["claim"]["kind"] == "did_or_made"
 
@@ -1095,7 +1099,7 @@ def test_a_plan_waits_until_its_window_and_the_grace_have_passed_then_is_checked
     assert early["verdict"] == "unable" and early["reason"].startswith("waiting_until:") and early["usage"]["model_calls"] == 0
 
     due = run([done, before], chat, reading=reading, as_of="2026-10-16T05:00:00+00:00", **request)
-    assert due["verdict"] == "supported" and due["usage"]["model_calls"] == 1  # the judge; no reader call
+    assert due["verdict"] == "supported" and due["usage"]["model_calls"] == 2
     assert [e["ref"] for e in due["evidence"] if e["cited"]] == ["conversation_messages:r1"]
     assert due["stages"]["retrieve"]["dropped_same_thread"] == 0 and due["stages"]["retrieve"]["dropped_as_of"] == 0
     assert due["claims"][0]["period"]["from"] == "2026-10-08" and due["claims"][0]["period"]["to"] >= "2026-10-15"  # the rules' window starts a day earlier
@@ -1546,7 +1550,7 @@ def test_an_earlier_owner_claim_sharing_the_claims_words_is_evidence():
     got = v2.owner_claim_evidence(rows, c, LATER, source_ref="conversation_messages:m9")
     assert [r["record_id"] for r in got] == ["chk1", "chk5"]
     assert all(r["table"] == "truth_checks" and r["role"] == "authored" and r["lane"] == v2.OWNER_CLAIM_LANE for r in got)
-    assert got[0]["text"] == "The owner said this earlier, taken as true: The owner restyled the pinwheel sidebar last month."
+    assert got[0]["text"] == "The owner restyled the pinwheel sidebar last month."
 
 
 def test_the_owners_earlier_claim_is_not_dropped_as_a_quote():
@@ -1586,6 +1590,7 @@ def test_a_later_claim_is_backed_by_the_owners_earlier_one_through_the_engine(mo
             return [], {"candidates": 0}
 
     monkeypatch.setattr(v2, "NodeEvidence", NoRecords)
+    monkeypatch.setattr(v2, "load_record", lambda *args: dict(text=SENTENCE, at=None, conversation_id="other", owner=True))
     monkeypatch.setattr(v2, "owner_claims", lambda conn: [_claim_row(1, "The owner restyled the pinwheel sidebar.")])
 
     async def gather_in_worker(fn):
@@ -1599,3 +1604,72 @@ def test_a_later_claim_is_backed_by_the_owners_earlier_one_through_the_engine(mo
     out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
                                             gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
     assert out["verdict"] == "no_evidence"
+
+
+class SupportChat(ContraChat):
+    def __init__(self, reply, labels=None):
+        super().__init__(labels or {1: "shows"})
+        self.reply = reply
+
+    def __call__(self, system, user, schema, timeout, usage):
+        if system == v2.SUPPORT_SYSTEM:
+            usage.add(10, 2)
+            return self.reply
+        return super().__call__(system, user, schema, timeout, usage)
+
+
+_FULL = {"same_event": True, "same_period": True, "extent": "full"}
+
+
+@pytest.mark.parametrize("change", [{"same_event": False}, {"same_period": False}, {"extent": "context"}])
+def test_same_topic_is_only_context_when_the_specific_event_or_period_is_missing(change):
+    out = run([rec(1, "authored")], SupportChat({"1": {**_FULL, **change}}))
+    assert out["verdict"] == "no_evidence" and out["reason"] == "context_only"
+    assert not out["cited_roles"] and not out["evidence"][0]["cited"]
+
+
+@pytest.mark.parametrize("reply", [{}, {"1": _FULL, "2": _FULL}, {"1": {**_FULL, "same_event": "false"}},
+                                   {"1": {"extent": "full"}}, {"1": {**_FULL, "extent": "maybe"}}])
+def test_bad_support_response_is_unable(reply):
+    out = run([rec(1, "authored")], SupportChat(reply))
+    assert out["verdict"] == "unable" and "invalid_support_judgment" in out["reason"]
+
+
+def test_only_qualified_citations_survive_and_partials_do_not_add_up_to_full():
+    records = [rec(i, "authored") for i in range(1, 4)]
+    reply = {"1": {**_FULL, "extent": "partial"}, "2": {**_FULL, "extent": "partial"}, "3": {**_FULL, "same_period": False}}
+    chat = SupportChat(reply, {1: "shows", 2: "shows", 3: "shows"})
+    out = run(records, chat)
+    assert out["verdict"] == "no_evidence" and out["partially_supported"] and out["reason"] == "partial_support"
+    assert [e["n"] for e in out["evidence"] if e["cited"]] == [1, 2]
+    reply["2"] = _FULL
+    out = run(records, chat)
+    assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [2]
+
+
+def test_rejected_support_does_not_hide_a_genuine_conflict():
+    chat = SupportChat({"1": {**_FULL, "same_event": False}}, {1: "shows", 2: "contradicts"})
+    out = run([rec(1, "authored"), rec(2, "authored", day="2026-10-07")], chat)
+    assert out["verdict"] == "contradicted" and [e["n"] for e in out["evidence"] if e["cited"]] == [2]
+
+
+def test_earlier_claims_and_derived_records_share_source_exclusions(monkeypatch):
+    original = dict(owner=True, text="I plan to restyle the pinwheel sidebar.", at=LATER.isoformat(), conversation_id="thread")
+    monkeypatch.setattr(v2, "load_record", lambda *args: original)
+    earlier = v2.owner_claim_evidence([_claim_row(1, SENTENCE, ref="conversation_messages:r1")], claim(), LATER, conn=object())
+    assert earlier[0]["text"] == original["text"]
+    copy = {**rec(1, "authored", table="conversation_messages"), "conversation_id": "thread", "event_at": original["at"]}
+    derived = {**rec(2, "derived"), "origins": [copy, rec(3, "authored")]}
+    for args in ({"conversation_id": "thread"}, {"source_ref": "conversation_messages:r1"},
+                 {"exclude_refs": ["conversation_messages:r1"]}):
+        shown, _ = v2.select_evidence(earlier + [copy, derived], SENTENCE, claim(), LATER, **args)
+        assert [e["ref"] for e in shown] == ["journal_entries:r3"]
+    shown, _ = v2.select_evidence(earlier + [copy, derived], SENTENCE, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["truth_checks:chk1", "journal_entries:r3"]
+
+
+def test_a_burst_of_visits_to_one_document_counts_once():
+    events = [{**rec(i, "ambient", table="activity_events"), "page": "example document",
+               "event_at": (LATER - timedelta(seconds=i)).isoformat()} for i in (0, 150, 3600)]
+    shown, _ = v2.select_evidence(events, SENTENCE, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["activity_events:r0", "activity_events:r3600"]
