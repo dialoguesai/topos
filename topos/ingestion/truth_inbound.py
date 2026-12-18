@@ -16,10 +16,11 @@ the next. What is owed is read before the write gate is taken (a wide window rea
 and the enqueue hold it.
 
 What is owed. A row of a chosen source from the last ``window_days`` days (the owner's setting, default
-:data:`WINDOW_DAYS`; by the row's own time), with text, and no ``truth_checks`` row yet: newest first, so turning the
+:data:`WINDOW_DAYS`; by the row's own time), with text, and no ``truth_checks`` row yet: normally newest first, so turning the
 lane on checks the past week, and a first sync of years of history does not queue years of checks unless the owner
 widens the window to backfill it, which the lane then works through newest first at the owner's rate, behind new
-rows. A row is checked once, unless its check came back ``unable``: then the lane checks it again
+rows. Earshot turns are picked oldest first so an earlier turn can supply evidence for later ones. A row is checked
+once, unless its check came back ``unable``: then the lane checks it again
 (:func:`recheck_due`, ``truth_checks.recheck_reason``) at once when the lane's model, effort or reader timeout is not
 the one that check ran with, else after :data:`RECHECK_COOLDOWN_S`; at most
 ``truth_checks.MAX_ATTEMPTS`` checks in all, never once the owner labelled it, and only while the row is still a
@@ -81,6 +82,7 @@ LOCAL_READ_TIMEOUT_S = LOCAL_DEADLINE_S
 MACHINE_WAIT_S = 300.0
 #: The reader's source kind for each truth source (``verify_v2.SOURCE_KINDS``).
 SOURCE_KINDS = {"imessage": "message", "signal": "message", "transcripts": "transcript", "journal": "journal"}
+EARSHOT_SOURCE_ID = "earshot_transcripts"
 #: How long an ``unable`` row waits before the same model, effort and reader timeout check it again.
 RECHECK_COOLDOWN_S = 6 * 3600
 CONTEXT_TURNS = 6
@@ -192,11 +194,39 @@ def _chosen(sources: List[str], conn: Any = None) -> List[Tuple[str, str, str, s
     return out
 
 
+def _owed_earshot(conn: Any, cutoff: str, now: datetime, limit: int, *, unchecked: str,
+                 deferred: bool) -> List[List[str]]:
+    """Select the oldest eligible Earshot turns before applying the batch limit."""
+    from ..query.truth_checks import DEFERRED_TABLE
+
+    retry_at = "d.retry_at" if deferred else "NULL"
+    join = (f"LEFT JOIN {DEFERRED_TABLE} d ON d.record_table = 'conversation_messages' AND d.record_id = m.message_id"
+            if deferred else "")
+    owner = _OWNER_ROWS["conversation_messages"] if OWNER_CLAIMS_ONLY else ""
+    rows = conn.execute(
+        f"""WITH pending AS (
+                SELECT m.message_id, m.conversation_id, julianday(m.event_at) AS said,
+                       MAX(CASE WHEN julianday({retry_at}) > julianday(?) THEN 1 ELSE 0 END) OVER (
+                           PARTITION BY m.conversation_id
+                           ORDER BY julianday(m.event_at), m.message_id
+                           ROWS UNBOUNDED PRECEDING
+                       ) AS waiting
+                FROM conversation_messages m {join}
+                WHERE m.source_id = ? AND (m.event_at >= ? OR {retry_at} IS NOT NULL)
+                  AND m.content IS NOT NULL AND TRIM(m.content) != ''{owner}{unchecked}
+            )
+            SELECT message_id FROM pending WHERE waiting = 0 ORDER BY said, message_id LIMIT ?""",
+        (now.isoformat(), EARSHOT_SOURCE_ID, cutoff, int(limit)),
+    ).fetchall()
+    return [["conversation_messages", record_id] for (record_id,) in rows]
+
+
 def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] = None,
          window_days: int = WINDOW_DAYS) -> List[List[str]]:
     """``[table, record_id]`` pairs still to check for the chosen sources: first the deferred ones whose wait is over
     (``truth_checks.DEFERRED_TABLE``, whatever their age), longest deferred first; then the last ``window_days``,
-    newest first. A record still waiting out a deferral is not owed yet."""
+    newest first. Earshot is a separate oldest-first queue between those groups. An Earshot turn waiting
+    out a deferral also holds later turns of its recording."""
     from ..query.truth_checks import CHECKS_TABLE, DEFERRED_TABLE, _present
 
     moment = now or datetime.now(timezone.utc)
@@ -205,11 +235,16 @@ def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] =
     deferred = _present(conn, DEFERRED_TABLE)
     ready: List[Tuple[str, str, str]] = []
     found: List[Tuple[str, str, str]] = []
+    earshot: List[List[str]] = []
     for table, id_column, time_column, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         unchecked = (f" AND NOT EXISTS (SELECT 1 FROM {CHECKS_TABLE} t WHERE t.record_table='{table}' "
                      f"AND t.record_id=m.{id_column})") if checked else ""
+        if table == "conversation_messages" and EARSHOT_SOURCE_ID in params:
+            earshot = _owed_earshot(conn, cutoff, moment, limit, unchecked=unchecked, deferred=deferred)
+            extra += " AND m.source_id != ?"
+            params += (EARSHOT_SOURCE_ID,)
         waiting = (f" AND NOT EXISTS (SELECT 1 FROM {DEFERRED_TABLE} d WHERE d.record_table='{table}' "
                    f"AND d.record_id=m.{id_column} AND d.retry_at > ?)") if deferred else ""
         rows = conn.execute(
@@ -227,7 +262,10 @@ def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] =
             ready.extend((str(r[1] or ""), table, str(r[0])) for r in rows if r[0] is not None)
     ready.sort(key=lambda item: item[0])
     found.sort(key=lambda item: item[0], reverse=True)
-    return [[table, record_id] for _, table, record_id in (ready + found)[:limit]]
+    records = [[table, record_id] for _, table, record_id in ready]
+    records.extend(earshot)
+    records.extend([table, record_id] for _, table, record_id in found)
+    return records[:limit]
 
 
 def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,

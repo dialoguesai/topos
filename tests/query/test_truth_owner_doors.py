@@ -185,7 +185,8 @@ def test_cards_are_the_claims_newest_first_with_snippets_from_the_cited_records(
     assert cited["snippet"].startswith("Painted both shed doors a deep blue today.") and len(cited["snippet"]) == 400
     assert set(me) == {"check_id", "speaker", "speaker_is_owner", "source", "date", "said", "claim_text", "category",
                        "verdict", "cited", "latency_ms", "label", "note", "evidence_ok", "relevance", "dismiss_reason",
-                       "contradicted", "polarity", "kind", "check_ids", "restated", "due_at", "plan"}
+                       "contradicted", "trusted", "polarity", "kind", "check_ids", "restated", "due_at", "plan"}
+    assert me["trusted"] is False and them["trusted"] is False
     assert me["speaker_is_owner"] is True and them["speaker_is_owner"] is False
     assert me["polarity"] is None and me["kind"] is None and me["check_ids"] == []  # a row with no reading is its own group
     assert me["due_at"] is None and me["plan"] is None  # not a plan
@@ -584,9 +585,11 @@ def test_a_table_from_before_step_1_gains_the_evidence_column_and_reads_without_
     node.conn.execute("DROP TABLE IF EXISTS truth_dismissals")
     node.conn.execute("DROP TABLE IF EXISTS truth_skips")
     node.conn.execute("ALTER TABLE truth_labels DROP COLUMN evidence_ok")
+    node.conn.execute("ALTER TABLE truth_checks DROP COLUMN trusted")
     node.conn.commit()
     [card] = store.claim_cards(node.conn, 10, True)["cards"]  # a read creates nothing
     assert card["evidence_ok"] is None and card["relevance"] is None
+    assert card["trusted"] is False
     assert store.weekly_stats(node.conn, 1)["weeks"][0]["dismissed"] == 0
     assert store.weekly_stats(node.conn, 1)["weeks"][0]["skipped"] == 0
     store.label_claim(node.conn, week.me, "true", evidence_ok=True)  # the first write adds what is missing
