@@ -9,6 +9,11 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.73] — 2026-12-18
+
+- [O] Check each proposed citation against the event, period and material details. Resolve original records before excluding the same exchange and duplicate sources.
+- [P] Distinguish partial support and context on owner claim cards. Count partial support separately in weekly results. Existing personal labels remain unchanged.
+
 ## [1.5.72] — 2026-12-18
 
 - [D] Backfill missing default trust on unreviewed owner statements without evidence. Set aside marked synthetic delivery checks. Preserve source records, labels and dismissals.

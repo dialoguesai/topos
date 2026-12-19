@@ -729,6 +729,8 @@ class _OwnerChat:
         from topos.query import verify_v2 as v2
 
         usage.add(1, 1)
+        if system == v2.SUPPORT_SYSTEM:
+            return {"1": {"same_event": True, "same_period": True, "extent": "full"}}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return {"category": "did", "not_checkable_because": "", "claims": [
                 {"type": "did_or_made", "subject": "owner", "reported_speech": False,
@@ -1131,3 +1133,25 @@ def test_a_timed_out_owner_check_counts_as_a_call_with_its_outcome_unavailable(o
     today = datetime.now(timezone.utc).date()
     day = daily_measurements(owner_door.node.conn, today.isoformat(), (today + timedelta(days=1)).isoformat())["verify_claim"]["buckets"][0]
     assert day["count"] == 2 and day["outcomes"] == {"true": 0, "false": 0, "unanswerable": 1, "unavailable": 1}
+
+
+@pytest.mark.parametrize("reason", ["partial_support", "context_only"])
+def test_partial_evidence_and_context_are_not_owner_labels(node, reason):
+    add_message(node.conn, "m", CLAIM_ME, from_self=True, at=ago(hours=4))
+    add_journal(node.conn, "j", "Unrelated. " * 80 + "I painted the shed doors.", at=ago(days=1))
+    node.conn.commit()
+    partial = reason == "partial_support"
+    record = {"table": "conversation_messages", "record_id": "m", "source": "imessage", "owner": True}
+    result = {"verdict": "no_evidence", "reason": reason, "claim": {"text": CLAIM_ME},
+              "evidence": [{"ref": "journal_entries:j", "cited": partial, "role": "authored"}]}
+    store.record_check(node.conn, lane.check_row(record, result, model="local:test"))
+    card, = store.claim_cards(node.conn)["cards"]
+    assert card["label"] is None and card["trusted"] is not partial
+    assert card["partially_supported" if partial else "context_only"]
+    if partial:
+        assert "shed doors" in card["cited"][0]["snippet"]
+    else:
+        assert not card["cited"]
+    week = store.weekly_stats(node.conn)["weeks"][0]
+    assert week["backed"] == 0 and week.get("partially_supported", 0) == int(partial)
+    assert week["nothing_found"] == int(not partial)

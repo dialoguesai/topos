@@ -500,7 +500,7 @@ def trust_repairs(conn: sqlite3.Connection) -> Dict[str, str]:
         if synthetic_delivery(record["text"]) or synthetic_delivery(text or ""):
             corrections[cid] = "synthetic_delivery"
         elif (verdict == "no_evidence" and not trusted and not against and (text or "").strip()
-              and not due and (reason or "") != "contradicted" and not str(reason or "").startswith("waiting_until:")
+              and not due and reason not in ("contradicted", "partial_support") and not str(reason or "").startswith("waiting_until:")
               and (refs or "[]").strip() == "[]"):
             corrections[cid] = "trust"
     return corrections
@@ -534,7 +534,7 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
         original = load_record(conn, earlier["record_table"], earlier["record_id"])
         if not original or not original["owner"]:
             return None
-        return {"text": earlier["claim_text"] or "", "source": "Earlier claim"}
+        return {"text": original["text"], "source": "Earlier claim"}
     if table == "derived":
         # Older retrieval rows lost their table name. Resolve only unambiguous references
         # in the owner evidence sources. Never guess among colliding record IDs.
@@ -1120,7 +1120,9 @@ def weekly_stats(conn: sqlite3.Connection, weeks: int = 1, *, when: Optional[dat
                 entry["attempts_exhausted"] += 1
             key = {"supported": "backed", "no_evidence": "nothing_found", "unable": "unable",
                    "not_checkable": "not_a_claim"}.get(verdict)
-            if key:
+            if why == "partial_support":
+                entry["partially_supported"] = entry.get("partially_supported", 0) + 1
+            elif key:
                 entry[key] += 1
             entry["skipped"] += int(bool(was_skipped))  # cards skipped at least once, whatever happened after
             entry["contradicted"] += int(bool(was_against))
@@ -1132,7 +1134,7 @@ def weekly_stats(conn: sqlite3.Connection, weeks: int = 1, *, when: Optional[dat
                 entry["labelled"] += 1
                 if verdict == "supported" and label in ("true", "false"):
                     entry["agreement"]["backed_" + label] += 1
-                elif verdict == "no_evidence" and label == "true":
+                elif verdict == "no_evidence" and why != "partial_support" and label == "true":
                     entry["agreement"]["nothing_true"] += 1
             elif reason:
                 entry["dismissed"] += 1
@@ -1281,7 +1283,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
             "check_id": check_id, "speaker": speaker_for_card(record), "speaker_is_owner": bool(record["owner"]),
             "source": source, "date": said_at,
             "said": " ".join(record["text"].split())[:STATEMENT_CHARS], "claim_text": claim_text, "category": category,
-            "verdict": verdict, "cited": list(_cited(conn, refs_json)), "latency_ms": latency, "label": label,
+            "verdict": verdict, "cited": list(_cited(conn, refs_json, claim_text)), "latency_ms": latency, "label": label,
             "note": note, "evidence_ok": None if ok is None else bool(ok),
             "relevance": "dismissed" if reason else ("relevant" if label else None), "dismiss_reason": reason,
             "contradicted": bool(against), "trusted": bool(trusted),
@@ -1294,12 +1296,31 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
             "plan": (("waiting" if str(why or "").startswith(WAITING) else "answered" if label else
                       "kept" if verdict == "supported" else "nothing_by_due") if (kind == "intention" or str(why or "").startswith(WAITING)) else None),
         }
+        if why == "partial_support":
+            card["partially_supported"] = True
+        elif why == "context_only":
+            card["context_only"] = True
         faces[group] = card
         cards.append(card)
     return {"cards": cards}
 
 
-def _cited(conn: sqlite3.Connection, refs_json: Any) -> Iterable[Dict[str, Any]]:
+def _preview(text: str, claim: str) -> str:
+    """Prefer a passage containing the claim terms to an unrelated opening paragraph."""
+    from .verify_v2 import claim_words
+
+    text = " ".join(text.split())
+    if len(text) <= SNIPPET_CHARS:
+        return text
+    words = [word.lower() for word in claim_words(claim) if word.lower() != "owner"]
+    def score(start):
+        segment = text[start:start + SNIPPET_CHARS].lower()
+        return sum(word in segment for word in words)
+    start = max(range(0, len(text), SNIPPET_CHARS // 2), key=score) if words else 0
+    return text[start:start + SNIPPET_CHARS]
+
+
+def _cited(conn: sqlite3.Connection, refs_json: Any, claim: str = "") -> Iterable[Dict[str, Any]]:
     try:
         refs = json.loads(refs_json or "[]")
     except ValueError:
@@ -1311,7 +1332,7 @@ def _cited(conn: sqlite3.Connection, refs_json: Any) -> Iterable[Dict[str, Any]]
         if found is None:
             continue
         yield {"source": found["source"], "date": ref.get("date"), "role": ref.get("role"),
-               "snippet": " ".join(found["text"].split())[:SNIPPET_CHARS]}
+               "snippet": _preview(found["text"], claim)}
 
 
 # --- the owner's own word on a claim they typed (the claim box, owner's decision of 5 Nov 2026) ----------------------

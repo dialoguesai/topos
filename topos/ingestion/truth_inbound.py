@@ -520,7 +520,7 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
         # TRUST_FIRST: the owner's claim that nothing backed and nothing went against is taken as true.
         "trusted": bool(TRUST_FIRST and record["owner"] and verdict == "no_evidence" and not contradicted
                         and str(claim.get("text") or "").strip() and not cited
-                        and reason != "contradicted" and not str(reason or "").startswith("waiting_until:")
+                        and reason not in ("contradicted", "partial_support") and not str(reason or "").startswith("waiting_until:")
                         and claim.get("kind") != "intention"),
     }
 
