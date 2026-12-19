@@ -9,6 +9,10 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.74] — 2026-12-18
+
+- [O] Check who performed the action separately from who wrote the record. Keep a concrete part of a compound claim as partial evidence and cap support when an explicit quantity is missing.
+
 ## [1.5.73] — 2026-12-18
 
 - [O] Check each proposed citation against the event, period and material details. Resolve original records before excluding the same exchange and duplicate sources.

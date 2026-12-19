@@ -39,7 +39,7 @@ class FakeChat:
         time.sleep(self.delay)
         usage.add(10, 2)
         if system == v2.SUPPORT_SYSTEM:
-            return {k: {"same_event": True, "same_period": True, "extent": "full"} for k in schema["required"]}
+            return {k: {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"} for k in schema["required"]}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return self.read
         return {"labels": [{"n": n, "label": lab} for n, lab in self.labels.items()]}
@@ -1618,7 +1618,7 @@ class SupportChat(ContraChat):
         return super().__call__(system, user, schema, timeout, usage)
 
 
-_FULL = {"same_event": True, "same_period": True, "extent": "full"}
+_FULL = {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"}
 
 
 @pytest.mark.parametrize("change", [{"same_event": False}, {"same_period": False}, {"extent": "context"}])
@@ -1673,3 +1673,47 @@ def test_a_burst_of_visits_to_one_document_counts_once():
                "event_at": (LATER - timedelta(seconds=i)).isoformat()} for i in (0, 150, 3600)]
     shown, _ = v2.select_evidence(events, SENTENCE, claim(), LATER)
     assert [e["ref"] for e in shown] == ["activity_events:r0", "activity_events:r3600"]
+
+
+@pytest.mark.parametrize("extent", ["full", "partial"])
+def test_a_journal_entry_about_someone_else_does_not_back_an_owner_action(extent):
+    reply = {"1": {**_FULL, "same_actor": False, "extent": extent}}
+    out = run([rec(1, "authored", text="Rowan restyled the pinwheel sidebar.")], SupportChat(reply))
+    assert out["reason"] == "context_only" and not out["cited_roles"]
+
+
+def test_actor_must_be_checked_even_if_an_event_matches():
+    old = {k: v for k, v in _FULL.items() if k != "same_actor"}
+    out = run([rec(1, "authored")], SupportChat({"1": old}))
+    assert out["verdict"] == "unable" and "invalid_support_judgment" in out["reason"]
+
+
+def test_a_concrete_component_can_match_without_the_whole_event():
+    reply = {"1": {**_FULL, "same_event": False, "extent": "partial"}}
+    out = run([rec(1, "authored")], SupportChat(reply))
+    assert out["reason"] == "partial_support" and out["cited_roles"] == ["authored"]
+    reply["1"]["same_period"] = False
+    assert run([rec(1, "authored")], SupportChat(reply))["reason"] == "context_only"
+
+
+def test_an_earlier_shorter_owner_record_can_show_part_but_quotes_stay_excluded():
+    earlier = "I repainted the entire kitchen this morning"
+    statement = earlier + " and then I cleaned the yard."
+    records = [rec(1, "authored", text=earlier), rec(2, "authored", text=statement),
+               rec(3, "observed", text=earlier), rec(4, "authored", text="Quote: " + statement)]
+    shown, dropped = v2.select_evidence(records, statement, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["journal_entries:r1"] and dropped["quoting"] == 3
+
+
+@pytest.mark.parametrize("text, excerpt, expected", [
+    ("It was my second breakfast with a friend.", "We had breakfast today.", "partial_support"),
+    ("I sent two messages.", "Sent 2 messages this morning.", None),
+    ("I sent two messages.", "I sent a message.", "partial_support"),
+    ("I ran 3 miles.", "I ran three miles.", None),
+    ("I ran 3 miles.", "I ran outside.", "partial_support"),
+])
+def test_a_full_vote_cannot_supply_a_missing_quantity(text, excerpt, expected):
+    chat = SupportChat({"1": _FULL})
+    chat.read = read_reply(claim=text)
+    out = run([rec(1, "authored", text=excerpt)], chat)
+    assert out["reason"] == expected and out["verdict"] == ("no_evidence" if expected else "supported")
