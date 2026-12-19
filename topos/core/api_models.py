@@ -50,7 +50,7 @@ class GenerationRequest(BaseModel):
     #: arrive at the backend as "nothing stated" and take the hard-coded default
     #: instead. None IS "nothing stated" — see `_resolve_payload_think`.
     think: Optional[bool] = None
-    effort: Optional[Literal["low", "medium", "high"]] = None
+    effort: Optional[Literal["none", "low", "medium", "high"]] = None
     #: Ollama's context window, as set by a model pack's role binding. Same
     #: reason as `think`: an undeclared field is dropped here, so the pack's
     #: `context` would never reach `options.num_ctx`.

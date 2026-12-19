@@ -112,3 +112,17 @@ async def handle_tools_index_status(message: Dict[str, Any]) -> Optional[Dict[st
     except Exception as exc:  # noqa: BLE001
         logger.error("[TOOL_INDEX] tools_index_status error: %s", exc)
         return {"id": req_id, "status": "error", "error": str(exc)}
+
+
+@handles("scope_route")
+async def handle_scope_route(message: Dict[str, Any]) -> Dict[str, Any]:
+    from ...query.scope_classifier import home_scope_routes
+
+    query = (message.get("payload") or {}).get("query")
+    scopes = []
+    if isinstance(query, str) and 0 < len(query.strip()) <= 8192:
+        try:
+            scopes = await asyncio.to_thread(home_scope_routes, query)
+        except Exception:
+            logger.warning("Horos unavailable for Home routing", exc_info=True)
+    return {"id": message.get("id"), "status": "ok", "payload": {"scopes": scopes}}

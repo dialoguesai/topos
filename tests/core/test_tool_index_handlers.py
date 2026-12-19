@@ -174,3 +174,25 @@ async def test_tools_retrieve_survives_a_broken_shadow(wired, monkeypatch):
         {"id": "b1", "type": "tools_retrieve", "payload": {"query": "anything", "k": 3}}
     )
     assert retrieved["status"] == "ok", "a shadow fault must not fail tool retrieval"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scores, expected", [
+    ({"schedule:read": 0.99}, ["schedule:read"]),
+    ({"schedule:read": 0.5}, []),
+    ({}, []),
+])
+async def test_scope_route_returns_only_confident_live_labels(monkeypatch, scores, expected):
+    from types import SimpleNamespace
+    from pathlib import Path
+    from topos.query import scope_classifier, scope_head
+    from topos.core.handlers import handle_control_plane_request
+
+    head = SimpleNamespace(tau_high=0.9, tau_low=0.3, predict=lambda texts: [scores])
+    monkeypatch.setattr(scope_head, "default_head_path", lambda: Path("/installed"))
+    monkeypatch.setattr(scope_classifier, "_load_router_head", lambda path: head)
+    response = await handle_control_plane_request({
+        "id": "scope", "type": "scope_route", "payload": {"query": "What meetings are next?"}
+    })
+    assert response["status"] == "ok"
+    assert response["payload"]["scopes"] == expected
