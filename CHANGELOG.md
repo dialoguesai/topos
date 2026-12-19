@@ -9,6 +9,10 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.75] — 2026-12-19
+
+- [O] File imports show that processing has started and report deferred enrichment separately from the processed records.
+
 ## [1.5.74] — 2026-12-18
 
 - [O] Check who performed the action separately from who wrote the record. Keep a concrete part of a compound claim as partial evidence and cap support when an explicit quantity is missing.
