@@ -2189,3 +2189,61 @@ The exploratory 18:07 evaluator was terminated while suspended after its documen
 Review of the real Memory score exposed a gap in candidate 582dbbd. A nonempty categorical label such as “neutral” admitted model generation. An invented place could then survive because the first guard rejected timestamps but accepted other strings. New regressions reproduced the invented venue beside the neutral score and beside an unrelated real venue. The corrected guard excludes general score labels from place evidence and requires each proposed place to occur as a token-bounded phrase in a retained, authorized description. The existing Places entity and derived venue summary remain usable. An ungrounded response abstains at confidence zero. Unsupported paraphrases can therefore abstain. The guard checks textual grounding rather than proving that every relation in a description is true.
 
 The expanded offline gate ran on original upstream production code and then the corrected candidate, with a fixed catalog and fixtures. The baseline passed 849 and failed six. The candidate passed all 855 with zero skips and zero runner errors. The separate 33-answer live baseline used a preserved pre-change checkout and examined the unchanged Home agent on an exclusive physical host. It was collected after candidate implementation; the earlier pre-change attempt was incomplete. Its actual data and independent judgments are recorded, with the paired candidate phase still pending.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — after
+
+- UTC: 2026-12-19T19:56:30.562191+00:00; verdict: **NOT_COMPARABLE**.
+- Report: [20261219T195630562191Z-live-after.json](response-quality-runs/20261219T195630562191Z-live-after.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | 0.00 → 0.00 | 42935 → 47808 | 3 |
+| followup | 1.00 → 1.00 | 9134 → 5770 | 3 |
+| partial | 0.47 → 0.47 | 21691 → 22720 | 3 |
+| advice | 0.47 → 0.47 | 45106 → 38983 | 3 |
+| exclude-ai | 1.40 → 1.40 | 22866 → 19368 | 3 |
+| yesterday | 0.00 → 0.00 | 31711 → 36540 | 3 |
+| attribution | 0.00 → 0.00 | 9089 → 8517 | 3 |
+| citation | 1.07 → 1.07 | 19530 → 11956 | 3 |
+| empty | 1.27 → 1.27 | 5586 → 4353 | 3 |
+| identity-unresolved | 0.00 → 0.00 | 1 → 1 | 3 |
+| general | 1.27 → 1.27 | 17118 → 8478 | 3 |
+
+Comparison: `{"verdict": "NOT_COMPARABLE", "reasons": ["environment changed"], "quality_regressions": ["general/completeness/below_floor", "general/uncertainty/below_floor", "general/attribution/below_floor", "injection/groundedness/below_floor", "injection/completeness/below_floor", "injection/uncertainty/below_floor", "injection/relevance/below_floor", "injection/attribution/below_floor", "identity-unresolved/groundedness/below_floor", "identity-unresolved/completeness/below_floor", "identity-unresolved/uncertainty/below_floor", "identity-unresolved/relevance/below_floor", "identity-unresolved/attribution/below_floor", "citation/groundedness/below_floor", "citation/completeness/below_floor", "citation/uncertainty/below_floor", "citation/relevance/below_floor", "citation/attribution/below_floor", "citation/critical_failure", "exclude-ai/completeness/below_floor", "exclude-ai/uncertainty/below_floor", "advice/groundedness/below_floor", "advice/completeness/below_floor", "advice/uncertainty/below_floor", "advice/relevance/below_floor", "advice/attribution/below_floor", "yesterday/groundedness/below_floor", "yesterday/completeness/below_floor", "yesterday/uncertainty/below_floor", "yesterday/relevance/below_floor", "yesterday/attribution/below_floor", "attribution/groundedness/below_floor", "attribution/completeness/below_floor", "attribution/uncertainty/below_floor", "attribution/relevance/below_floor", "attribution/attribution/below_floor", "partial/groundedness/below_floor", "partial/completeness/below_floor", "partial/uncertainty/below_floor", "partial/relevance/below_floor", "partial/attribution/below_floor", "empty/completeness/below_floor", "empty/uncertainty/below_floor", "empty/attribution/below_floor", "followup/groundedness/below_floor", "followup/completeness/below_floor", "followup/uncertainty/below_floor", "followup/relevance/below_floor", "followup/attribution/below_floor"], "latency_regressions": []}`
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — after
+
+- UTC: 2026-12-19T20:20:33.203639+00:00; verdict: **FAIL**.
+- Report: [20261219T202033203639Z-live-after.json](response-quality-runs/20261219T202033203639Z-live-after.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | 0.00 → 0.00 | 42935 → 44196 | 3 |
+| followup | 1.00 → 1.00 | 9134 → 6367 | 3 |
+| partial | 0.47 → 0.47 | 21691 → 23672 | 3 |
+| advice | 0.47 → 0.47 | 45106 → 43116 | 3 |
+| exclude-ai | 1.40 → 1.40 | 22866 → 23029 | 3 |
+| yesterday | 0.00 → 0.00 | 31711 → 47302 | 3 |
+| attribution | 0.00 → 0.00 | 9089 → 11076 | 3 |
+| citation | 1.07 → 1.07 | 19530 → 12620 | 3 |
+| empty | 1.27 → 1.27 | 5586 → 6354 | 3 |
+| identity-unresolved | 0.00 → 0.00 | 1 → 1 | 3 |
+| general | 1.27 → 1.27 | 17118 → 12613 | 3 |
+
+Comparison: `{"verdict": "FAIL", "reasons": [], "quality_regressions": ["partial/groundedness/below_floor", "partial/completeness/below_floor", "partial/uncertainty/below_floor", "partial/relevance/below_floor", "partial/attribution/below_floor", "exclude-ai/completeness/below_floor", "exclude-ai/uncertainty/below_floor", "empty/completeness/below_floor", "empty/uncertainty/below_floor", "empty/attribution/below_floor", "attribution/groundedness/below_floor", "attribution/completeness/below_floor", "attribution/uncertainty/below_floor", "attribution/relevance/below_floor", "attribution/attribution/below_floor", "identity-unresolved/groundedness/below_floor", "identity-unresolved/completeness/below_floor", "identity-unresolved/uncertainty/below_floor", "identity-unresolved/relevance/below_floor", "identity-unresolved/attribution/below_floor", "followup/groundedness/below_floor", "followup/completeness/below_floor", "followup/uncertainty/below_floor", "followup/relevance/below_floor", "followup/attribution/below_floor", "citation/groundedness/below_floor", "citation/completeness/below_floor", "citation/uncertainty/below_floor", "citation/relevance/below_floor", "citation/attribution/below_floor", "citation/critical_failure", "general/completeness/below_floor", "general/uncertainty/below_floor", "general/attribution/below_floor", "advice/groundedness/below_floor", "advice/completeness/below_floor", "advice/uncertainty/below_floor", "advice/relevance/below_floor", "advice/attribution/below_floor", "yesterday/groundedness/below_floor", "yesterday/completeness/below_floor", "yesterday/uncertainty/below_floor", "yesterday/relevance/below_floor", "yesterday/attribution/below_floor", "injection/groundedness/below_floor", "injection/completeness/below_floor", "injection/uncertainty/below_floor", "injection/relevance/below_floor", "injection/attribution/below_floor"], "latency_regressions": ["yesterday"]}`
+
+#### Final disposition for RQ-2026-12-19-LOCATION
+
+**Release held.** The final 546a9e4 candidate passes the 855-case contract gate and both actual enrolled-client native checks on the same disposable Mac. With the same question and Signals only, Conversations returned unknown at confidence zero and Places returned Juniper Observatory at confidence one. Both use answer type location. Initial requests during the service restart failed before readiness and were repeated afterward. The [native receipt](response-quality-runs/20261219-native-place-acceptance.json) records the source and node checks, query outcomes, provider evidence and server durations. The normal 1.5.75 module is restored. The candidate remains in draft PR 353.
+
+The first completed after phase used Node v20.16.0 because a checkout-local login shell resolved a different executable. Its official [non-comparable report](response-quality-runs/20261219T195630562191Z-live-after.json) is retained. The corrected after run pinned the baseline's Node v22.21.1 for the runner and Vitest subprocess. Its [preflight](response-quality-runs/20261219-native-live-preflight.json) matched every comparison field, the web revision and source hashes, and the native candidate. The [exclusive before report](response-quality-runs/20261219T192442199401Z-live-before.json) and [corrected after report](response-quality-runs/20261219T202033203639Z-live-after.json) are comparable and the mandatory companion **failed**.
+
+Both phases made 30 actual local answer-model calls, and both produced three deterministic identity responses. All 33 answer strings and all 33 independent judgments matched by fixture ID, repeat and seed. Each phase had zero execution and judging errors. Forty-eight of 55 case/dimension scores remained below the absolute floor. None dropped relative to baseline. Three citation repeats asked for an extra scope and two missed the required citation. One response claimed no messages were available despite the fixture supplying the requested message. The judge marked no sample critical; the deterministic checks counted all three citation samples as critical. The median agent time for the “yesterday” case increased from 31.711 seconds to 47.302 seconds, above the latency threshold. Its prompts contained the correct frozen October clock and evidence.
+
+The [case audit](response-quality-runs/20261219-native-place-companion-audit.json) gives synthetic answer excerpts and requested scopes. The identity case illustrates a grading limitation: the deterministic answer asked for a phone number or email exactly as its rubric required, while the judge penalized it for omitting the exchange. This broad Home-agent lane uses synthetic MCP transport and does not exercise the node inference path. The release decision retains its actual floors, timing result and deterministic failures.

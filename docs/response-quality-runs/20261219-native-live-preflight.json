@@ -1,0 +1,31 @@
+{
+  "before_report": "20261219T192442199401Z-live-before.json",
+  "node_binary": "~/.nvm/versions/node/v22.21.1/bin/node",
+  "web_child_node_binary": "~/.nvm/versions/node/v22.21.1/bin/node",
+  "vitest_shebang": "#!/usr/bin/env node",
+  "python_binary": "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+  "checks": {
+    "catalog_hash": true,
+    "judge_hash": true,
+    "model_pin": true,
+    "judge_pin": true,
+    "protocol_hash": true,
+    "repeats": true,
+    "environment": true,
+    "web_revision_and_sources": true,
+    "candidate_revision": true,
+    "candidate_production_module": true
+  },
+  "environment": {
+    "label": "account-first-mac-exclusive",
+    "machine": "arm64",
+    "os": "macOS-27.0.1-arm64-arm-64bit",
+    "timezone": "America/Chicago",
+    "node": "v22.21.1",
+    "lock_hash": "323147a7e6d1122074cc7e026f3512eae6b108d8c3873dba422fed873b39b5e1"
+  },
+  "answer_model_digest": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+  "judge_model_digest": "357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b",
+  "phase": "after",
+  "repeats": 3
+}
