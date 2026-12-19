@@ -95,8 +95,34 @@ def test_it_asks_then_sends_the_file_path_with_one_confirmation(cli):
     post = out.calls[1]
     assert post["json"] == {"dataset_id": "ds-local", "file_path": str(cli.export.resolve())}
     assert post["headers"] == {"X-Topos-Owner-Confirm": "confirm-token"} and out.tokens == ["confirm-token"]
-    doc = json.loads(out.result.output)
+    doc = json.loads(out.result.stdout)
     assert doc["status"] == "accepted" and doc["file"] == "conversations.json" and doc["mode"] == "local"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_slow_import_signals_the_wait_then_reports_deferred_enrichment(cli, as_json):
+    result = {
+        "status": "ok", "records_processed": 1, "records_total": 1,
+        "errors": [{"job": "topics", "error": "Enrichment deferred: provider unavailable"}],
+    }
+
+    class SlowSocket(_Socket):
+        def request_sync(self, method, path, **kwargs):
+            if method == "POST":
+                # The owner must already see feedback when this blocking call starts.
+                click.echo("fixture: node received the file", err=True)
+            return super().request_sync(method, path, **kwargs)
+
+    sock = SlowSocket({("POST", import_cmd.UPLOAD_LOCAL_PATH): result})
+    out = cli(str(cli.export), *(["--json"] if as_json else []), socket=sock).result
+    assert out.exit_code == 0
+    assert out.stderr.index("Importing conversations.json.") < out.stderr.index("fixture: node received the file")
+    if as_json:
+        assert "Some enrichment was deferred." in out.stderr
+        assert json.loads(out.stdout)["result"] == {k: v for k, v in result.items() if k != "status"}
+    else:
+        assert "Records processed: 1." in out.stdout and "Some enrichment was deferred." in out.stdout
+    assert "Processing continues in the background" not in out.output
 
 
 def test_another_file_source_goes_to_its_own_ingest_route(cli):
@@ -113,6 +139,7 @@ def test_a_no_writes_nothing_and_mints_no_confirmation(cli):
     out = cli(str(cli.export), answer=False)
     assert out.result.exit_code == import_cmd.EXIT_OK
     assert "Nothing imported." in out.result.output
+    assert "Importing " not in out.result.stderr
     assert [c["method"] for c in out.calls] == ["GET"]           # read its scope to ask; never posted
     assert out.tokens == []
 
