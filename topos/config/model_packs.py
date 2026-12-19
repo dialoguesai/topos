@@ -53,6 +53,7 @@ FUNCTION_ROLES: Dict[str, str] = {
     "routine_orchestration": "tool",
     "routine_synthesis": "primary",
     "home_chat": "primary",
+    "home_chat_tool": "tool",
 }
 
 #: Ingest/enrichment subtypes: attributed to the active pack but to NO role. Their

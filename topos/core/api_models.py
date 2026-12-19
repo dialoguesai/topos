@@ -40,7 +40,8 @@ class HealthResponse(BaseModel):
 
 class GenerationRequest(BaseModel):
     prompt: str = Field(..., min_length=1)
-    max_tokens: Optional[int] = Field(None, ge=1, le=4096)
+    # Match the Home reasoning budget, including its one empty-output retry.
+    max_tokens: Optional[int] = Field(None, ge=1, le=16000)
     temperature: Optional[float] = Field(None, ge=0.0, le=2.0)
     provider: Optional[Literal["openai", "ollama", "anthropic", "grok", "platform"]] = None
     model: Optional[str] = Field(None, max_length=256)
@@ -49,6 +50,7 @@ class GenerationRequest(BaseModel):
     #: arrive at the backend as "nothing stated" and take the hard-coded default
     #: instead. None IS "nothing stated" — see `_resolve_payload_think`.
     think: Optional[bool] = None
+    effort: Optional[Literal["low", "medium", "high"]] = None
     #: Ollama's context window, as set by a model pack's role binding. Same
     #: reason as `think`: an undeclared field is dropped here, so the pack's
     #: `context` would never reach `options.num_ctx`.
