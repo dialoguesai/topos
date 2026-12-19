@@ -1709,6 +1709,12 @@
       "notes": []
     },
     {
+      "version": "1.5.75",
+      "summary": "Show file import progress and distinguish deferred enrichment in the terminal receipt.",
+      "steps": [],
+      "notes": []
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],
