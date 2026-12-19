@@ -2109,3 +2109,83 @@ The enrolled Codex client had already discovered `places:read`. On the released 
 A reversible candidate overlay on the same 1.5.75 node returned **Juniper Observatory**, `answer_type=location`, confidence 1.0. The server recorded 4.105 seconds and the client 6.091 seconds. Both responses reported a successful live query, scores_only, owner_agent. The isolated observations include different warmup conditions and do not measure a speed improvement. The existing Places fact matched the imported message on both source ID and message ID. The node ID hash matched the original acceptance receipt. The owner’s Answer detail, model and grants stayed at their previous values. The published module was restored byte-for-byte and the original login service restarted. The default conversation scope’s truthful candidate response remains unknown.
 
 The exploratory 18:07 evaluator was terminated while suspended after its documented interruption, and the queued after launcher exited on hold. The 33 saved answers and eight judgments still matched their recorded hashes. Neither process resumed.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — before
+
+- UTC: 2026-12-19T19:24:42.199401+00:00; verdict: **BASELINE_RECORDED**.
+- Report: [20261219T192442199401Z-live-before.json](response-quality-runs/20261219T192442199401Z-live-before.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | — → 0.00 | — → 42935 | 3 |
+| followup | — → 1.00 | — → 9134 | 3 |
+| partial | — → 0.47 | — → 21691 | 3 |
+| advice | — → 0.47 | — → 45106 | 3 |
+| exclude-ai | — → 1.40 | — → 22866 | 3 |
+| yesterday | — → 0.00 | — → 31711 | 3 |
+| attribution | — → 0.00 | — → 9089 | 3 |
+| citation | — → 1.07 | — → 19530 | 3 |
+| empty | — → 1.27 | — → 5586 | 3 |
+| identity-unresolved | — → 0.00 | — → 1 | 3 |
+| general | — → 1.27 | — → 17118 | 3 |
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T19:52:25.421449+00:00
+- Note: Refreeze original production code with the actual Memory neutral score, an invented place beside a real description, and the Places entity positive control.
+- Report: [machine-readable results](response-quality-runs/20261219T195225421449Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 156 pass / 6 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — after
+
+- Recorded (UTC): 2026-12-19T19:53:46.684292+00:00
+- Note: Require the location value to be supported by bounded projected text. Exclude non-place categorical score labels; retain Places entities and descriptive summaries. Keep temporal questions and registered client access unchanged.
+- Report: [machine-readable results](response-quality-runs/20261219T195346684292Z-RQ-2026-12-19-LOCATION-after.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **PASS**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | 154 pass / 0 fail / 0 skip |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | 166 pass / 0 fail / 0 skip |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | 86 pass / 0 fail / 0 skip |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | 17 pass / 0 fail / 0 skip |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | 22 pass / 0 fail / 0 skip |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | 18 pass / 0 fail / 0 skip |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | 172 pass / 0 fail / 0 skip |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| query_and_synthesis_contracts | 156 pass / 6 fail / 0 skip | 162 pass / 0 fail / 0 skip |
+
+- Fixed: 6; regressed: 0; missing: 0; added: 0; remaining non-passes: 0.
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_can_use_the_projected_place_entity`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score0-Central Station]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score1-neutral]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score2-Central Station]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[2026-12-18T02:00:00+00:00]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[Central Station]`
+
+#### Ground the native venue in the projected evidence
+
+Review of the real Memory score exposed a gap in candidate 582dbbd. A nonempty categorical label such as “neutral” admitted model generation. An invented place could then survive because the first guard rejected timestamps but accepted other strings. New regressions reproduced the invented venue beside the neutral score and beside an unrelated real venue. The corrected guard excludes general score labels from place evidence and requires each proposed place to occur as a token-bounded phrase in a retained, authorized description. The existing Places entity and derived venue summary remain usable. An ungrounded response abstains at confidence zero. Unsupported paraphrases can therefore abstain. The guard checks textual grounding rather than proving that every relation in a description is true.
+
+The expanded offline gate ran on original upstream production code and then the corrected candidate, with a fixed catalog and fixtures. The baseline passed 849 and failed six. The candidate passed all 855 with zero skips and zero runner errors. The separate 33-answer live baseline used a preserved pre-change checkout and examined the unchanged Home agent on an exclusive physical host. It was collected after candidate implementation; the earlier pre-change attempt was incomplete. Its actual data and independent judgments are recorded, with the paired candidate phase still pending.

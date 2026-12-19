@@ -135,21 +135,42 @@ def build_inference_context_packet(filtered_context: Dict[str, Any], *, max_char
     # `truncated` 2026-08-25: it collided with the retrieval packet's row-cap
     # `truncated` dict — two meanings, one key, same return path; no committed
     # consumer read the old name).
-    # The source projection above is authoritative. IDs, times, numeric scores
-    # and a semantic hit alone cannot tell us where an event took place.
-    descriptive_fields = {
-        "scores": ("summary_text", "label", "topic", "entity_text"),
-        "facts": ("fact", "value"),
-        "topic_clusters": ("label",),
-    }
-    has_description = any(
-        isinstance(value, str) and value.strip() and json.dumps(value) in raw
-        for group, keys in descriptive_fields.items()
-        for item in compact.get(group, ())
-        for key in keys
-        if (value := item.get(key)) is not None
-    )
-    return {"context": raw, "context_truncated": char_truncated, "has_description": has_description}
+    # Keep only descriptions present in the bounded model input. A general
+    # score label (e.g. Memory/neutral) classifies a signal and names no place.
+    descriptions = []
+    for group, keys in (("scores", ("summary_text", "topic", "entity_text")),
+                        ("facts", ("fact", "value")), ("topic_clusters", ("label",))):
+        for item in compact.get(group, ()):
+            fields = keys
+            if group == "scores" and str(item.get("dimension") or "").casefold() == "places":
+                fields = (*keys, "label")
+            for key in fields:
+                value = item.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                if char_truncated:
+                    field = json.dumps({key: value}, separators=(",", ":"))[1:-1]
+                    if field not in raw:
+                        continue
+                descriptions.append(value)
+    return {"context": raw, "context_truncated": char_truncated, "place_descriptions": descriptions}
+
+
+def _place_answer_is_supported(answer: Any, descriptions: list[str]) -> bool:
+    """Accept only place text the model could quote from its authorized descriptions."""
+    candidates = answer if isinstance(answer, list) else [answer]
+    # Token boundaries keep a partial name from matching inside another word.
+    passages = [" " + " ".join(re.findall(r"\w+", text.casefold())) + " " for text in descriptions]
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            return False
+        text = candidate.strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}[^ ]*)?", text):
+            return False
+        phrase = " ".join(re.findall(r"\w+", text.casefold()))
+        if phrase in ("", "yes", "no", "unknown") or not any(f" {phrase} " in passage for passage in passages):
+            return False
+    return bool(candidates)
 
 
 def run_query_inference(
@@ -174,7 +195,7 @@ def run_query_inference(
     result_fields = {"context_truncated": context_truncated}
     if location_question:
         result_fields["answer_type"] = "location"
-        if not bounded["has_description"]:
+        if not bounded["place_descriptions"]:
             return {**result_fields, "answer": "unknown", "confidence": 0.0}
 
     client = get_engine_client_or_local(engine)
@@ -213,9 +234,7 @@ def run_query_inference(
                 **result_fields}
     out = result.output or {}
     answer = out.get("answer") or out.get("output") or "unknown"
-    if location_question and isinstance(answer, str) and re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}[^ ]*)?", answer.strip()
-    ):
+    if location_question and not _place_answer_is_supported(answer, bounded["place_descriptions"]):
         return {**result_fields, "answer": "unknown", "confidence": 0.0}
     return {
         "answer": answer,

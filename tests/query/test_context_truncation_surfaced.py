@@ -153,3 +153,32 @@ def test_native_recall_preserves_supported_answers(stub, question, answer, packe
                               context_packet=packet, packet_resolution="facts")
     assert out["answer"] == answer
     assert out["confidence"] == 0.9
+
+
+@pytest.mark.parametrize(("score", "answer"), [
+    ({"dimension": "memory", "label": "neutral", "value": 0.5}, "Central Station"),
+    ({"dimension": "memory", "label": "neutral", "value": 0.5}, "neutral"),
+    ({"summary_text": "Rehearsal venue: Juniper Observatory"}, "Central Station"),
+])
+def test_place_answer_needs_support_from_its_projected_description(stub, score, answer):
+    stub(output={"answer": answer, "confidence": 1.0})
+    packet = {
+        "scores": [score],
+        "semantic_hits": [{"similarity": 0.95, "event_at": "2026-12-18T02:00:00Z",
+                           "content_preview": "Rehearsal starts at Central Station."}],
+    }
+    result = run_query_inference(query_text="Where does the rehearsal start?",
+                                 scope_id="ai_conversations:read", context_packet=packet)
+    assert result["answer"] == "unknown"
+    assert result["confidence"] == 0.0
+    assert result["answer_type"] == "location"
+
+
+def test_place_answer_can_use_the_projected_place_entity(stub):
+    stub(output={"answer": "Juniper Observatory", "confidence": 1.0})
+    packet = {"scores": [{"dimension": "places", "entity_text": "Juniper Observatory"}]}
+    result = run_query_inference(query_text="Where does the rehearsal start?",
+                                 scope_id="places:read", context_packet=packet)
+    assert result["answer"] == "Juniper Observatory"
+    assert result["confidence"] == 1.0
+    assert result["answer_type"] == "location"
