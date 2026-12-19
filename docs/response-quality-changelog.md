@@ -2070,3 +2070,32 @@ The native engine receives the disclosure-filtered inference projection. Semanti
 The first contract baseline recorded both motivating failures and a shared-model cancellation test whose 30 ms deadline expired before entering generation. Three isolated repetitions of the unmodified cancellation case passed. The second baseline froze additional controls for temporal answers and authorized derived facts. The paired after run passed 851 tests in ten families, with two fixes and no regressions. Both checkout revisions, fixture hashes and the before/after outcomes are in the adjacent run reports. The real-model companion uses the workspace’s frozen live runner and synthetic catalog, current upstream web harness, the guest answer model llama3.2:latest and independent qwen2.5:3b judge. Its measurements concern the Home agent, separate from this native MCP path.
 
 Release status: candidate under evaluation. Revert the inference change to roll back without migrating data or changing model bindings.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — before
+
+- UTC: 2026-12-19T17:48:12.171248+00:00; verdict: **INCOMPLETE**.
+- Report: [20261219T174812171248Z-live-before.json](response-quality-runs/20261219T174812171248Z-live-before.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | — → ungraded | — → 86097 | 3 |
+| followup | — → ungraded | — → 30845 | 2 |
+| partial | — → ungraded | — → 17270 | 2 |
+| advice | — → ungraded | — → 123741 | 1 |
+| exclude-ai | — → ungraded | — → 58311 | 1 |
+| yesterday | — → ungraded | — → 179349 | 1 |
+| attribution | — → ungraded | — → 47122 | 2 |
+| citation | — → ungraded | — → 54041 | 2 |
+| empty | — → ungraded | — → 39533 | 1 |
+| identity-unresolved | — → ungraded | — → 2 | 2 |
+
+#### Same-Mac native verification and companion restart
+
+On the existing account-first Mac, the private candidate (582dbbd) returned a successful, uncached response to the enrolled Codex client. For the three-argument conversation inference request above, it returned `answer_type=location`, `answer=unknown`, confidence 0, `owner_agent` and `scores_only`. The query artifact recorded 23.015 seconds. On an independently authorized raw read, the same client retrieved “The rehearsal starts at Juniper Observatory.” The unchanged guest Ollama model `llama3.2:latest` answered “The rehearsal starts at Juniper Observatory.” with nine generated tokens. The original 1.5.74 module and standard login service were restored and verified after the test.
+
+The native audit recorded one semantic hit, zero topic clusters and reads of the signal and vector stores. This scope looks up its Memory and Work dimensions. Its one Memory score had label “neutral” and no venue. That label can reach the model under the existing projection. An extracted place with the correct name already existed in the separate Places dimension. The scores-only query does not use the higher-resolution facts-store lane or pass the raw message to inference. The saved query artifact contains the public result, not an exact copy of the inference prompt. A different scope or model has not yet been verified here.
+
+The first live companion baseline is retained above as incomplete. Native QA inference overlapped generation at approximately 17:54–17:56 and 18:01–18:02 UTC. The runner stopped after 17 of 33 responses, before judging. The first native client timed out; one server result timed out in inference and a later server abstention finished after that client’s deadline. Neither is the successful 23.015-second response. A fresh idle run was started against the preserved upstream checkout 66772d2 with the same maintained runner, catalog, web checkout, installed answer model and independent judge. Its results will be recorded separately.
