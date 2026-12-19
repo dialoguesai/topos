@@ -126,3 +126,30 @@ class TestItIsNotAForbiddenField:
         from topos.query.session_utils import validate_public_result
 
         validate_public_result({"answer": "yes", "confidence": 0.9, "context_truncated": True})
+
+
+@pytest.mark.parametrize("answer", ["2026-12-18T02:00:00+00:00", "Central Station"])
+def test_where_question_cannot_infer_a_place_from_similarity_and_time(stub, answer):
+    stub(output={"answer": answer, "confidence": 1.0})
+    hit = {"record_id": "message-1", "similarity": 0.95,
+           "event_at": "2026-12-18T02:00:00+00:00",
+           "content_preview": "The rehearsal starts at Juniper Observatory."}
+    result = run_query_inference(query_text="Where does the rehearsal start?",
+                                 scope_id="ai_conversations:read", context_packet={"semantic_hits": [hit]})
+    assert result["answer"] == "unknown"
+    assert result["confidence"] == 0.0
+    assert result["answer_type"] != "yes_no"
+
+
+@pytest.mark.parametrize(("question", "answer", "packet"), [
+    ("When does the rehearsal start?", "2026-12-18T02:00:00+00:00",
+     {"semantic_hits": [{"event_at": "2026-12-18T02:00:00+00:00", "similarity": 0.95}]}),
+    ("Where does the rehearsal start?", "Juniper Observatory",
+     {"scores": [{"retrieval_source": "derived_fact", "summary_text": "Venue: Juniper Observatory"}]}),
+])
+def test_native_recall_preserves_supported_answers(stub, question, answer, packet):
+    stub(output={"answer": answer, "confidence": 0.9})
+    out = run_query_inference(query_text=question, scope_id="ai_conversations:read",
+                              context_packet=packet, packet_resolution="facts")
+    assert out["answer"] == answer
+    assert out["confidence"] == 0.9

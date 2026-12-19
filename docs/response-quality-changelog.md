@@ -1990,3 +1990,83 @@ regression gate and the real-model companion gate were NOT run: the change was
 written on 12 Nov 2026 without a pre-change baseline, so no before/after
 comparison exists and none is reconstructed here. Not checked against a live
 share. Rollback is a code revert; no migration or invalidation.
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T17:46:44.534667+00:00
+- Note: Scores-only location question returned an event timestamp at confidence 1.0.
+- Report: [machine-readable results](response-quality-runs/20261219T174644534667Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 153 pass / 3 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T17:48:50.121923+00:00
+- Note: Refrozen with temporal and permitted derived-fact controls. First baseline retained; 30ms cancellation test missed generation under load.
+- Report: [machine-readable results](response-quality-runs/20261219T174850121923Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 156 pass / 2 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — after
+
+- Recorded (UTC): 2026-12-19T17:50:04.795537+00:00
+- Note: Abstain on place requests with only similarity, timestamps or IDs. Preserve when answers, permitted descriptive evidence and disclosure projection.
+- Report: [machine-readable results](response-quality-runs/20261219T175004795537Z-RQ-2026-12-19-LOCATION-after.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **PASS**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | 154 pass / 0 fail / 0 skip |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | 166 pass / 0 fail / 0 skip |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | 86 pass / 0 fail / 0 skip |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | 17 pass / 0 fail / 0 skip |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | 22 pass / 0 fail / 0 skip |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | 18 pass / 0 fail / 0 skip |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | 172 pass / 0 fail / 0 skip |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| query_and_synthesis_contracts | 156 pass / 2 fail / 0 skip | 158 pass / 0 fail / 0 skip |
+
+- Fixed: 2; regressed: 0; missing: 0; added: 0; remaining non-passes: 0.
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[2026-12-18T02:00:00+00:00]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[Central Station]`
+
+### RQ-2026-12-19-LOCATION — native place recall from a scores-only packet
+
+On the disposable account-first Mac, an enrolled Codex client asked “Where does the rehearsal start?” with only the documented scope, intent and inference arguments. The 1.5.74 native response was an event timestamp labeled yes/no with confidence 1.0. The normal raw query returned the synthetic record identifying Juniper Observatory. A separate local generation given that authorized record returned its location. The guest usage ledger recorded an Ollama llama3.2:latest user-request query_inference event during this run. The public native response itself does not attest to the provider.
+
+The native engine receives the disclosure-filtered inference projection. Semantic hits can supply timestamps and similarity, but their message text is excluded. The game layer supplied a provisional yes/no type and inference reused it for a free-text answer. Explicit place questions now carry a location type. If the projected packet provides only metadata, native inference returns unknown with confidence zero. It also rejects a bare ISO date or timestamp returned as the location. It leaves the model, access decisions, scope and raw read path unchanged. Derived facts can support a place answer when the existing disclosure policy includes their descriptions. Increasing packet resolution does not expose raw semantic-hit text.
+
+The first contract baseline recorded both motivating failures and a shared-model cancellation test whose 30 ms deadline expired before entering generation. Three isolated repetitions of the unmodified cancellation case passed. The second baseline froze additional controls for temporal answers and authorized derived facts. The paired after run passed 851 tests in ten families, with two fixes and no regressions. Both checkout revisions, fixture hashes and the before/after outcomes are in the adjacent run reports. The real-model companion uses the workspace’s frozen live runner and synthetic catalog, current upstream web harness, the guest answer model llama3.2:latest and independent qwen2.5:3b judge. Its measurements concern the Home agent, separate from this native MCP path.
+
+Release status: candidate under evaluation. Revert the inference change to roll back without migrating data or changing model bindings.
