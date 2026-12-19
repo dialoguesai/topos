@@ -84,6 +84,14 @@ topos-node --set-topos-key "<YOUR_TOPOS_KEY>"
 topos-node
 ```
 
+To set up a local model on macOS 14 or later, open a second terminal and run:
+
+```bash
+topos-node setup-models --install-ollama
+```
+
+This starts Ollama if it is already installed or runs its official installer. Once Ollama is ready, TOPOS shows the starter model download size and asks before pulling it.
+
 The node needs Python 3.12 or newer. `--python 3.12` makes uv build it on that version (downloading it if needed) instead of whichever Python it finds first.
 
 Installed it on Python 3.10 before? Current releases need 3.12, and `uv tool upgrade` alone reports "Nothing to upgrade" on a 3.10 install. On macOS 27, 3.10 also stops embeddings and entity extraction, because the last scipy for 3.10 does not load there. Move it with `uv tool upgrade --python 3.12 topos-node`, then restart the node. A node on 1.5.22 or later does this itself when it updates from the app.

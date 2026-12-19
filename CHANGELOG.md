@@ -9,6 +9,8 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+- [O] Add `topos-node setup-models --install-ollama` to install or start Ollama on a Mac before choosing whether to download a local model.
+
 ## [1.5.74] — 2026-12-18
 
 - [O] Check who performed the action separately from who wrote the record. Keep a concrete part of a compound claim as partial evidence and cap support when an explicit quantity is missing.
