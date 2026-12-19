@@ -730,7 +730,7 @@ class _OwnerChat:
 
         usage.add(1, 1)
         if system == v2.SUPPORT_SYSTEM:
-            return {"1": {"same_event": True, "same_period": True, "extent": "full"}}
+            return {"1": {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"}}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return {"category": "did", "not_checkable_because": "", "claims": [
                 {"type": "did_or_made", "subject": "owner", "reported_speech": False,
