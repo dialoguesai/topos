@@ -9,6 +9,10 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.77] — 2026-12-20
+
+- [O] Keep the source name, sample record, and sharing details beside the Terminal confirmation for a private source.
+
 ## [1.5.76] — 2026-12-20
 
 - [P] Let Home chat ask an installed Horos classifier which scopes to query. The app can fall back to Rules when Horos is unavailable or uncertain.
