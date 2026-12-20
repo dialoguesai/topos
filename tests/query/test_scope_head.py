@@ -333,21 +333,21 @@ def test_pre_b0a_heads_keep_the_legacy_two_threshold_ladder(tmp_path) -> None:
 # --- the pack seam (REBUILD: scope is a bound role, not hardwired) -----------
 
 
-def test_scope_binding_defaults_to_the_head_when_no_pack_binds_it() -> None:
+def test_scope_binding_defaults_to_rules_when_no_pack_binds_it() -> None:
     b = sc.resolve_scope_binding(None)
-    assert b == {"provider": "scope-head", "model": "", "source": "engine_default"}
+    assert b == {"provider": "scope-head", "model": "rules", "source": "engine_default"}
 
 
 def test_scope_binding_honours_an_explicit_pack_binding(monkeypatch) -> None:
     class _B:
-        provider = "ollama"
-        model = "mistral:7b"
+        provider = "scope-head"
+        model = "horos"
 
     import topos.config.model_packs as mp
 
     monkeypatch.setattr(mp, "resolve_role_binding", lambda conn, role: _B() if role == "scope" else None)
     b = sc.resolve_scope_binding(object())
-    assert b == {"provider": "ollama", "model": "mistral:7b", "source": "pack"}
+    assert b == {"provider": "scope-head", "model": "horos", "source": "pack"}
 
 
 def test_scope_binding_never_raises_on_a_broken_cache(monkeypatch) -> None:

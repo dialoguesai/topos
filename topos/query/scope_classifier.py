@@ -29,6 +29,8 @@ import logging
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
+from threading import Lock
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from .scope_registry_loader import LEGACY_SCOPE_IDS, list_scopes
@@ -146,32 +148,16 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def resolve_scope_binding(conn: Any = None) -> Dict[str, Any]:
-    """The pack's `scope` role binding, with the head as the engine default.
-
-    Packs answer "when some code needs a model, which one?" — and scope routing is
-    now a bound role rather than hardwired behaviour. Resolution order matches every
-    other role: explicit pack binding, then the engine default (the installed head
-    with LLM escalation — the hybrid REBUILD §2A measured above LLM-only on every
-    axis except silent drops).
-
-    Binding semantics:
-      provider "scope-head"  → use the head at `model` (a path, or "" for the
-                               default install location); escalate to the pack's
-                               `classify` LLM on ambiguity/ignorance.
-      provider "ollama" etc. → LLM-only for the scope step (the pre-head behaviour),
-                               for owners who opt out of the head.
-    Never raises: a broken pack cache falls back to the engine default, because a
-    routing degradation must not become a query outage.
-    """
-    default = {"provider": "scope-head", "model": "", "source": "engine_default"}
+    """Read the pack router. Only an explicit Horos selection opts into inference."""
+    default = {"provider": "scope-head", "model": "rules", "source": "engine_default"}
     try:
         from ..config.model_packs import resolve_role_binding
 
         binding = resolve_role_binding(conn, "scope")
         if binding is not None and getattr(binding, "provider", ""):
             return {
-                "provider": str(binding.provider),
-                "model": str(binding.model or ""),
+                "provider": "scope-head",
+                "model": "horos" if binding.provider == "scope-head" and binding.model == "horos" else "rules",
                 "source": "pack",
             }
     except Exception:  # noqa: BLE001 — packs must never break scope routing
@@ -364,3 +350,34 @@ def reset_cache() -> None:
 def active_source() -> str:
     """Which rung is live right now, for a status surface."""
     return SOURCE_HEAD if _head_cached() is not None else SOURCE_PROTOTYPE
+
+
+_router_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _load_router_head(path: Path) -> Any:
+    from .scope_head import load_head
+    return load_head(path)
+
+
+def home_scope_routes(query: str) -> list[str]:
+    """Return confident Horos scopes. Missing or uncertain heads defer to Home rules."""
+    from .scope_arbiter import arbitrate
+    from .scope_head import default_head_path, fetch_published_head
+
+    # Avoid concurrent cold loads or queuing classifier work behind a slow turn.
+    if not _router_lock.acquire(blocking=False):
+        return []
+    try:
+        path = default_head_path() or fetch_published_head(local_files_only=True)
+        if path is None:
+            return []
+        head = _load_router_head(path)
+        if head is None:
+            return []
+        decision = arbitrate([], classify(query, head=head), enabled=True)
+        live = set(live_scope_ids())
+        return [scope for scope in decision.scopes if scope in live]
+    finally:
+        _router_lock.release()

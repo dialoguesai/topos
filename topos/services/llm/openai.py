@@ -658,8 +658,10 @@ class OpenAILLMService:
                 prompt=payload.get("prompt", ""),
                 max_tokens=payload.get("max_tokens"),
                 temperature=payload.get("temperature"),
+                model=payload.get("model"),
+                effort=payload.get("effort"),
             )
-            return {"output": result["output"], "model": settings.openai_model, "usage": result["usage"]}
+            return result
         except OpenAIError as exc:
             detail = str(exc)
             if "rate_limited" in detail:
