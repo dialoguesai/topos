@@ -9,6 +9,12 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+## [1.5.76] — 2026-12-20
+
+- [P] Let Home chat ask an installed Horos classifier which scopes to query. The app can fall back to Rules when Horos is unavailable or uncertain.
+- [O] Honor the OpenAI model and reasoning effort specified in the node generation request, and report the model that answered.
+- [O] Retire the unused Reasoning assignment in model packs.
+
 ## [1.5.75] — 2026-12-19
 
 - [O] File imports show that processing has started and report deferred enrichment separately from the processed records.
