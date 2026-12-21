@@ -13,6 +13,7 @@ from topos.core.handlers.registry import handles
 
 SUPPORTED_MESSAGE_TYPES = [
     "advance_routine_next_run_at",
+    "advance_routine_step",
     "aggregate",
     "app_ingest",
     "auto_resolve_source_contacts",
@@ -53,6 +54,7 @@ SUPPORTED_MESSAGE_TYPES = [
     "enrichment_process_source",
     "enrichment_progress",
     "enrichment_status_source",
+    "fact_feedback",
     "finish_google_contacts_import",
     "finish_google_contacts_import_global",
     "get_analytics",
@@ -161,6 +163,9 @@ SUPPORTED_MESSAGE_TYPES = [
     "messenger_relationship_signals",
     "messenger_relationships",
     "migrate_browser_plugin_app_id",
+    "model_catalog",
+    "model_chat",
+    "moments_request",
     "ollama_install",
     "ollama_install_status",
     "ollama_list_models",
@@ -247,6 +252,7 @@ SUPPORTED_MESSAGE_TYPES = [
     "revise_pack_fact",
     "routine_has_active_run",
     "run_pack_backfill",
+    "scope_route",
     "set_device_name",
     "signal_affinity_config",
     "signal_affinity_label",

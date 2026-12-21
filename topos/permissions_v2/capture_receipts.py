@@ -27,6 +27,12 @@ party, the owner's automation, the shared legacy key, an owner write from an app
 the owner never attested, an owner-socket write that names no app, and a row of
 a source with two live installs or none.
 
+DR-81 (3 Dec 2026) adds the default: an app counts as attested for a source when
+the node's capture list pairs it with that source (:func:`default_apps`, the
+first-party pairs the control plane stamps under its rule C), unless the owner
+said "not mine". Before it, only a receipt could name an app, and a first-party
+app whose id changed lost every row it wrote until the owner found the screen.
+
 Pre-stamp rows are never re-labelled. The owner attests them once
 (``topos/api/permissions_capture_receipts.py``, owner socket only): a preview
 names the rows by count and digest, and the owner confirms that exact digest.
@@ -204,13 +210,52 @@ def install(conn) -> None:
         BEGIN SELECT RAISE(ABORT, 'capture_receipt_immutable'); END""")
 
 
-def capture_apps(conn, *, owner_id: str, table: str, source_id: str) -> frozenset:
-    """The apps this owner attested for this table and source, from live receipts. Another owner's never count."""
-    if not _text(owner_id) or not _text(source_id) or not installed(conn):
+def default_apps(conn, *, owner_id: str, table: str, source_id: str) -> frozenset:
+    """The source's first-party capture apps whose stamped rows count with no receipt (DR-81).
+
+    ``source_proof.default_capture_apps`` for the source, less every app this owner took back: one their latest
+    word on this table is "not mine" (``source_proof.declined_apps``), and one they withdrew a receipt from for
+    this table and source (:func:`withdrawn_apps`). The default never overrides the owner; a later "mine" is a
+    live receipt, which counts on its own. A family whose receipts may name only one app
+    (:attr:`Family.app_ids`, the export import) has no default: an export is imported, never captured.
+    """
+    from .source_proof import declined_apps, default_capture_apps
+
+    family = family_of(table)
+    if not _text(owner_id) or not _text(source_id) or family.app_ids is not None:
+        return frozenset()
+    found = default_capture_apps(source_id)
+    if not found:
+        return found
+    return (found - declined_apps(conn, owner_id=owner_id, table=family.table)
+            - withdrawn_apps(conn, owner_id=owner_id, table=family.table, source_id=source_id))
+
+
+def withdrawn_apps(conn, *, owner_id: str, table: str, source_id: str) -> frozenset:
+    """Apps this owner revoked a receipt from, for this table and source: withdrawing is the owner's "stop"."""
+    if not installed(conn):
         return frozenset()
     return frozenset(r[0] for r in conn.execute(
-        f"SELECT app_id FROM {RECEIPTS} WHERE owner_id=? AND canonical_table=? AND source_id=? AND revoked_at IS NULL",
-        (owner_id, family_of(table).table, source_id)))
+        f"SELECT DISTINCT app_id FROM {RECEIPTS} WHERE owner_id=? AND canonical_table=? AND source_id=? "
+        "AND revoked_at IS NOT NULL", (owner_id, table, source_id)))
+
+
+def capture_apps(conn, *, owner_id: str, table: str, source_id: str) -> frozenset:
+    """The apps whose stamped rows of this table and source count for this owner.
+
+    The source's first-party capture apps (:func:`default_apps`; the control plane stamps a row ``owner_app``
+    with the app's name only for the owner's own request from that app on that source), plus every app this
+    owner named in a live receipt. Another owner's receipts never count.
+    """
+    family = family_of(table)
+    if not _text(owner_id) or not _text(source_id):
+        return frozenset()
+    apps = set(default_apps(conn, owner_id=owner_id, table=family.table, source_id=source_id))
+    if installed(conn):
+        apps.update(r[0] for r in conn.execute(
+            f"SELECT app_id FROM {RECEIPTS} WHERE owner_id=? AND canonical_table=? AND source_id=? "
+            "AND revoked_at IS NULL", (owner_id, family.table, source_id)))
+    return frozenset(apps)
 
 
 def attested_revisions(conn, *, owner_id: str, table: str, source_id: str, record_id: Any) -> frozenset:

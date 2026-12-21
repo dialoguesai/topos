@@ -49,7 +49,13 @@ def list_packs(conn: sqlite3.Connection, *, time_zone: str = "UTC") -> Dict[str,
             " FROM pack_registry ORDER BY pack_id"):
         p = catalog.get(pid)
         ns = pid.split(".")[0]
-        pending = sum(n for pred, n in conflict_counts.items() if pred.split(".")[0] == ns)
+        if ns == "custom":
+            # Every pack the owner added shares this first part: count by the pack's own predicates, or each
+            # added pack would show the pending conflicts of all of them. A row whose file is gone shows none.
+            own = set(getattr(p, "predicates", {}) or {}) if p else set()
+            pending = sum(n for pred, n in conflict_counts.items() if pred in own)
+        else:
+            pending = sum(n for pred, n in conflict_counts.items() if pred.split(".")[0] == ns)
         outward = bool(p is not None and str(getattr(p, "net_subject", "deny")) == "allow")
         packs.append({
             # Outward packs say so, and say whether the owner has ever consented: a
@@ -214,6 +220,72 @@ def set_pack_enabled(conn: sqlite3.Connection, pack_id: str, enabled: bool, *,
     return bool(cur.rowcount)
 
 
+class PackSwitchRefused(ValueError):
+    """Why the terminal's switch did not flip a pack. `code` is a fixed word; the message is one plain sentence."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+def switch_pack(conn: sqlite3.Connection, pack_id: str, enabled: bool, *,
+                definition: Optional[str] = None) -> Dict[str, Any]:
+    """The terminal's switch (`topos-node packs on|off ID`): flip one pack, as the Fact packs page does.
+
+    The page reads the pack list, which seeds the registry (`list_packs`), and then flips the row
+    (`set_pack_enabled`). This does those two steps in that order and nothing else to the row, so what it records
+    is what the page's switch records: for a pack the owner added, the digest of the definition and its install
+    stamp that the seeding wrote, with `enabled` set over it.
+
+    Three things the page's switch does not need and a terminal does:
+
+    * `definition` is the digest (`registry.definition_sha(pack, stamped=False)`) of the definition the owner was
+      shown before the yes. A pack the owner added is switched on only when the pack on disk now has that digest:
+      the yes was to a definition, and a file that changed after it is refused (`pack_changed`). A pack that ships
+      with the engine has no digest and changes only with a release.
+    * A pack that writes about other people (`consent_terms`) is never switched on here. Its consent is stated and
+      recorded where it is today, in the app; this refuses (`consent_in_app`) and passes no consent of its own.
+    * After the flip it asks what every reader asks (`runs_as_switched_on`). A file that changed between the
+      seeding and the flip leaves a row no reader would honour; the row is switched off again and the change
+      refused, so "on" is never reported for a pack that reads nothing.
+
+    Raises :class:`PackSwitchRefused` (`unknown_pack`, `consent_in_app`, `definition_required`, `pack_changed`)."""
+    from .packs import load_packs
+    from .registry import bundled_pack_dir, definition_sha, runs_as_switched_on, seed_pack_registry
+
+    pack_dir = bundled_pack_dir()
+    seed_pack_registry(conn, pack_dir)
+    row = conn.execute("SELECT enabled FROM pack_registry WHERE pack_id=?", (pack_id,)).fetchone()
+    if row is None:
+        raise PackSwitchRefused("unknown_pack", f"This Topos has no pack named {pack_id}.")
+    if not enabled:
+        set_pack_enabled(conn, pack_id, False)
+        return {"pack_id": pack_id, "enabled": False, "changed": bool(row[0])}
+    pack = load_packs(pack_dir, only=[pack_id]).get(pack_id)
+    if pack is None:
+        raise PackSwitchRefused("unknown_pack", f"The pack {pack_id} is no longer on this Topos.")
+    if consent_terms(conn, pack_id) is not None:
+        raise PackSwitchRefused("consent_in_app", f"{pack_id} writes facts about other people, so switching it on "
+                                                  "asks for your consent in the app.")
+    shown = definition_sha(pack, stamped=False)
+    if shown is not None:
+        if not isinstance(definition, str) or not definition:
+            raise PackSwitchRefused("definition_required", "Say which definition of the pack was approved.")
+        if definition != shown:
+            raise PackSwitchRefused("pack_changed", f"{pack_id} changed after it was approved. It stays switched "
+                                                    "off.")
+    try:
+        set_pack_enabled(conn, pack_id, True)
+    except ConsentRequired as need:      # held above; kept so a consent can never be skipped by a race
+        raise PackSwitchRefused("consent_in_app", f"{pack_id} asks for your consent in the app.") from need
+    current = load_packs(pack_dir, only=[pack_id]).get(pack_id)
+    if current is None or not runs_as_switched_on(conn, current):
+        set_pack_enabled(conn, pack_id, False)
+        raise PackSwitchRefused("pack_changed", f"{pack_id} changed while it was being switched on. It stays "
+                                                "switched off.")
+    return {"pack_id": pack_id, "enabled": True, "changed": not bool(row[0]), "version": current.version}
+
+
 def list_conflicts(conn: sqlite3.Connection, limit: int = 100) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fact_conflicts)")}
@@ -342,16 +414,17 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
     committed write before the indexer. Holding SQLite's write lock while waiting for the
     gate stalls every gated writer for as long as the wait lasts."""
     from ...enrichment.jobs.canonical.derivation_job import (
-        _bump_yield, _iter_history, _ledger_write, _note_deferral, _verify_mode,
-        retire_role_skipped_progress)
+        _bump_yield, _context_for, _context_refs, _iter_history, _ledger_write, _note_deferral,
+        _owners_own, _verify_mode, retire_role_skipped_progress)
     from ...config.facts_llm import facts_classifier_version
     from . import topos_facts as _tf
     from ..provenance.posture import make_posture_resolver
+    from .commitments import UNNAMED_RECIPIENT
     from .packs import load_packs
     from .prefilter import PackPrefilter
     from . import template as _T
     from .registry import bundled_pack_dir
-    from .template import addressing_for, build_prompt, parse_output
+    from .template import THANKS_CUE_PACKS, addressing_for, build_prompt, context_packs, parse_output
     from .verify import (apply_verdict, build_verify_prompt, label_note_for, lens_note_for,
                          parse_verdict, verifier_model)
     from .writer import DerivationWriter
@@ -367,6 +440,10 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
     pack = load_packs(pack_dir, only=[pack_id]).get(pack_id)
     if pack is None:
         raise ValueError(f"unknown pack {pack_id}")
+    from .registry import runs_as_switched_on
+    if not runs_as_switched_on(conn, pack):
+        # A pack the owner added whose file changed since they switched it on (`registry`).
+        raise ValueError(f"pack {pack_id} is not enabled")
     from ..entities.owner import fact_owner_subject
     _owner = fact_owner_subject(conn)
     owner_row = (_owner,) if _owner else None
@@ -398,8 +475,9 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
             raise BackfillDeferred("topos_facts_unavailable", reason) from exc
     extract_model = _tf.MODEL_ID if by_classifier else model
 
-    def extract(rec):
-        """The pack's raw output for one record: Topos Facts or the LLM."""
+    def extract(rec, context=None):
+        """The pack's raw output for one record: Topos Facts or the LLM. `context` is the
+        record's conversation (DR-62); only the LLM reads it."""
         if by_classifier:
             settle()
             # load() again, not a kept handle: a cache hit that keeps the encoders' idle clock
@@ -412,7 +490,8 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
                                       speaker_entity_id=str(rec.get("speaker_entity_id") or ""),
                                       recipient=str(rec.get("recipient") or ""),
                                       recipient_entity_id=str(rec.get("recipient_entity_id") or ""),
-                                      recipient_key=str(rec.get("recipient_key") or "")))
+                                      recipient_key=str(rec.get("recipient_key") or ""),
+                                      context=context, record_table=str(rec.get("table") or "")))
         _bump_yield(conn, pack_id, llm_calls=1, prefilter_hits=1)
         return raw
 
@@ -435,23 +514,33 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
 
     source = records if records is not None else _iter_history(
         conn, limit=BACKFILL_HISTORY_WINDOW, posture_for=posture_for, since=since)
+    # DR-62 is the LLM's reading. Topos Facts is given the one record and copies every value
+    # out of it, so a pack it reads has no conversation here, for the parser and the verifier
+    # too, and no short message.
+    reads_context = pack_id in context_packs() and not by_classifier
+    ctx_cache: Dict[str, Any] = {"record_only": frozenset({pack_id} if by_classifier else ())}
     for rec in source:
         if stats["processed"] >= limit:
             break
         if should_stop is not None and should_stop():
             stats["stopped"] = True
             break
+        if rec.get("short") and not reads_context:
+            continue                     # an owner's short message is only a context pack's to read (DR-62)
         key = f"{pack_id}@{pack.version}:{rec['table']}:{rec['record_id']}"
         if key in done:
             continue
-        if rec["role"] not in pack.allowed_roles() or (use_prefilter and not pf.passes(rec["text"])):
+        if (rec["role"] not in pack.allowed_roles() or (use_prefilter and not pf.passes(rec["text"]))
+                or (rec.get("short") and not _context_for(conn, pack, rec, ctx_cache))):
             conn.execute("INSERT OR REPLACE INTO derivation_progress (key) VALUES (?)", (key,))
             continue
         stats["processed"] += 1
+        # The owner's backfill reads a record as ingest does: the conversation for a context pack.
+        context = _context_for(conn, pack, rec, ctx_cache) or None
         rec = addressing_for(pack, rec)
         began = time.perf_counter()
         try:
-            raw = extract(rec)
+            raw = extract(rec, context)
         except Exception:  # noqa: BLE001
             # Left unmarked, so a later batch asks again; counted, so a run can tell a model
             # that is down from a history that is done.
@@ -462,11 +551,16 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
         stats["extract_s"] += time.perf_counter() - began
         valid, _rej = parse_output(
             raw, pack, record_text=rec["text"],
-            grounded_exempt=(rec.get("recipient"), rec.get("speaker")),
+            # The thank-word cue gives the joy pack the recipient, and the stand-in for an unnamed one
+            # must not be exempt: exempted, "the person you are texting" would be stored as a person
+            # (ingest: `_recipient_parse_args`). Every other pack keeps the pair it had.
+            grounded_exempt=tuple(x for x in (rec.get("recipient"), rec.get("speaker"))
+                                  if not (pack_id in THANKS_CUE_PACKS and x == UNNAMED_RECIPIENT)),
             runner_labels=[l for l in (
                 f"id:{rec['recipient_entity_id']}" if rec.get("recipient_entity_id") else "",
                 f"key:{rec['recipient_key']}" if rec.get("recipient_key") else "",
-                f"id:{rec['speaker_entity_id']}" if rec.get("speaker_entity_id") else "") if l])
+                f"id:{rec['speaker_entity_id']}" if rec.get("speaker_entity_id") else "") if l],
+            context=context, counts=stats)
         stats["assertions"] += len(valid)
         _bump_yield(conn, pack_id, assertions=len(valid))
         for a in valid:
@@ -476,16 +570,17 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
                     verdict = parse_verdict(llm(vmodel, build_verify_prompt(
                         rec["text"], rec["role"], rec["date"],
                         a["predicate"], a["value"], a.get("about", "owner"),
-                        lens_note=lens_note_for(pack), label_note=label_note_for(rec)), n=250, phase="verification"))
+                        lens_note=lens_note_for(pack), label_note=label_note_for(rec),
+                        context=context), n=250, phase="verification"))
                 except Exception:  # noqa: BLE001
                     verdict = None
                 stats["verify_s"] += time.perf_counter() - began
-                a = apply_verdict(a, verdict)
+                a = _owners_own(apply_verdict(a, verdict), context)
             else:
                 a = dict(a); a["verifier_status"] = "skipped"
             if a.get("verifier_status") == "rejected":
                 _ledger_write(conn, stage="backfill", pack=pack, rec=rec, a=a,
-                              model=extract_model, vmodel=vmodel)
+                              model=extract_model, vmodel=vmodel, context=context)
                 continue
             stats["accepted"] += 1
             _bump_yield(conn, pack_id, accepted=1)
@@ -500,14 +595,14 @@ def run_pack_backfill(conn: sqlite3.Connection, pack_id: str, limit: int = 500, 
                 source_refs=[{"table": rec["table"], "record_id": rec["record_id"]}],
                 confidence=a["confidence"], occurrence=a["occurrence"],
                 quote=a.get("quote", ""), about=a.get("about", "owner"),
-                event_date=rec["date"] or None)
+                event_date=rec["date"] or None, context_refs=_context_refs(context))
             stored = out.get("outcome") in ("written", "corroborated", "retelling_merged",
                                             "field_update", "corrected", "superseded")
             if stored:
                 stats["written"] += 1
                 _bump_yield(conn, pack_id, written=1)
             _ledger_write(conn, stage="backfill", pack=pack, rec=rec, a=a,
-                          model=extract_model, vmodel=vmodel,
+                          model=extract_model, vmodel=vmodel, context=context,
                           written_id=out.get("object_id") if stored else None)
         conn.execute("INSERT OR REPLACE INTO derivation_progress (key) VALUES (?)", (key,))
         conn.commit()

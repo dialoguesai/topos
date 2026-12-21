@@ -486,10 +486,8 @@ async def handle_compute_invoke(message: Dict[str, Any]) -> Optional[Dict[str, A
 def _unusable_num_ctx(payload: Dict[str, Any]) -> Optional[str]:
     """Check `num_ctx` alone, not the whole `GenerationRequest`.
 
-    Validating the envelope here would be the obvious move and the wrong one:
-    `GenerationRequest.max_tokens` caps at 4096, while the routines lane
-    deliberately asks for 8000-16000 to clear the reasoning floor. So only the
-    bound that has no other enforcement on this path is applied.
+    The relay accepts a different envelope from the HTTP API, including
+    streaming fields. Apply the context bound without parsing the HTTP body.
     """
     raw = payload.get("num_ctx")
     if raw is None:
@@ -504,6 +502,49 @@ def _unusable_num_ctx(payload: Dict[str, Any]) -> Optional[str]:
 #: stream, which closes the connection — the only cancel Ollama has, and it
 #: frees the decode slot within one prefill batch (probe-verified 2026-08-12).
 _LLM_GENERATION_TASKS: Dict[str, asyncio.Task] = {}
+
+
+@handles("model_catalog")
+async def handle_model_catalog(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    from ...principal import current_principal, CP_RELAY
+    from ...services.llm.delegated import catalog
+    principal = current_principal()
+    req_id = message.get("id")
+    if not principal or principal.cls != CP_RELAY or principal.channel != "cp_relay":
+        return {"id": req_id, "status": "error", "error_code": 403, "error": "relay_required"}
+    try:
+        return {"id": req_id, "status": "ok", "payload": await asyncio.wait_for(catalog(), timeout=25)}
+    except Exception:
+        return {"id": req_id, "status": "error", "error_code": 503, "error": "local_catalog_unavailable"}
+
+
+@handles("model_chat")
+async def handle_model_chat(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """CP-authorized delegated model use, never an owner principal or a data read."""
+    from ...principal import current_principal, CP_RELAY
+    from ...services.llm.delegated import chat
+    principal = current_principal()
+    req_id = str(message.get("id") or "")
+    if not principal or principal.cls != CP_RELAY or principal.channel != "cp_relay":
+        return {"id": req_id, "status": "error", "error_code": 403, "error": "relay_required"}
+    if not req_id:
+        return None
+    current = asyncio.current_task()
+    if current:
+        _LLM_GENERATION_TASKS[req_id] = current
+    try:
+        async def emit(delta):
+            await engine_state.control_plane_client.send_message(
+                {"id": req_id, "status": "chunk", "payload": {"delta": delta}})
+        result = await asyncio.wait_for(chat(message.get("payload") or {}, emit), timeout=295)
+        return {"id": req_id, "status": "ok", "payload": result}
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # Provider errors may contain prompts. Only a fixed error crosses the relay.
+        return {"id": req_id, "status": "error", "error_code": 502, "error": "model_execution_failed"}
+    finally:
+        _LLM_GENERATION_TASKS.pop(req_id, None)
 
 
 @handles("llm_generation")
@@ -596,6 +637,11 @@ async def handle_llm_generation(message: Dict[str, Any]) -> Optional[Dict[str, A
             result = await get_services().llm.generate(
                 payload, on_delta=on_delta, on_protocol=on_protocol
             )
+        timings = (result or {}).get("timings")
+        if isinstance(timings, dict) and "node_queue_ms" in timings:
+            stages = {key: value for key in ("node_queue_ms", "load_ms", "prefill_ms", "decode_ms")
+                      if type(value := timings.get(key)) in (int, float)}
+            logger.info("llm_generation timings: id=%s stages_ms=%s", req_id, stages)
         logger.info(
             "llm_generation done: id=%s model=%r output_chars=%d elapsed_s=%.1f wall_s=%.1f",
             req_id,

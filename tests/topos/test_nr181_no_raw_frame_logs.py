@@ -120,7 +120,7 @@ async def _run_client(monkeypatch, frames, handler):
             done.set()
             client._stop.set()
 
-    client = ControlPlaneClient(control_plane_url="ws://cp.invalid/ws/engine", api_key="test-key", handler=wrapped,
+    client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="test-key", handler=wrapped,
                                 verify_ssl=False)
     task = asyncio.create_task(client._run())
     await asyncio.wait_for(done.wait(), timeout=5)
@@ -215,7 +215,7 @@ async def test_a_handlers_error_is_logged_by_class_and_location_never_its_text(c
     async def handler(message):
         _raise_with_the_frame_in_its_text(message)
 
-    client = ControlPlaneClient(control_plane_url="ws://cp.invalid/ws/engine", api_key="test-key", handler=handler,
+    client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="test-key", handler=handler,
                                 verify_ssl=False)
     ws = FakeWebSocket([])
     frame = {"id": "req-invented", "type": "query", "payload": {"question": MARKER}}

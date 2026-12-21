@@ -141,18 +141,35 @@ def _log_query_failure(
 #: Keys copied from a verify_claim's in-progress audit onto its failure line. All content-free by construction
 #: (verify.py builds them from mode, counts and timings); nothing else the worker might add is copied.
 _VERIFY_FAILURE_AUDIT_KEYS = ("mode", "retrieval_touched", "judge", "evidence_counts", "category", "task_id", "phase")
+#: Every `outcome` a failure line may carry: the request budget's two stop reasons, the three overload codes of
+#: engine/overload.py, and `error`. A stop reason is whatever its raiser passed, so a word not listed here is
+#: logged as `error`, never copied.
+_VERIFY_FAILURE_OUTCOMES = frozenset({"deadline_exceeded", "cancelled", "compute_busy", "compute_unavailable",
+                                      "compute_rate_limited", "error"})
+#: The fixed refusals a request can end on before any work is done. The line names the code; the mode or deadline
+#: the caller sent is never copied.
+_VERIFY_REFUSAL_REASONS = frozenset({"unknown_mode", "caller_app_id_required", "invalid_deadline_s"})
 
 
 def _log_verify_failure_audit(progress: Dict[str, Any], failure: str, caller_app_id: str,
-                              dispatched: float, worker_times: Dict[str, float]) -> None:
+                              dispatched: float, worker_times: Dict[str, float], *,
+                              reason: Any = None, retry_after: Optional[int] = None) -> None:
     """The same `truth verify_claim audit:` line a success writes, for a request that ended without a result.
 
     Before 1.5.39 the line was written only on success, so every 120 s deadline in the 1-2 Nov 2026 stress runs left no
     record of how far the request got. The worker may still be writing `progress` (the handler stops waiting at the
     deadline; the worker stops at its next budget check), so read single keys and copy nested dicts defensively.
+
+    `reason` is the refusal code of a request that never started (kept only when it is one of ours); `retry_after`
+    is the bounded seconds an overloaded model host asked for, under the name the caller's envelope uses.
     """
     now = time.perf_counter()
-    audit: Dict[str, Any] = {"outcome": failure, "caller_app_id": caller_app_id}
+    known = isinstance(failure, str) and failure in _VERIFY_FAILURE_OUTCOMES
+    audit: Dict[str, Any] = {"outcome": failure if known else "error", "caller_app_id": caller_app_id}
+    if isinstance(reason, str) and reason in _VERIFY_REFUSAL_REASONS:
+        audit["reason"] = reason
+    if retry_after is not None:
+        audit["retry_after_seconds"] = retry_after
     for key in _VERIFY_FAILURE_AUDIT_KEYS:
         value = progress.get(key)
         if value is not None:
@@ -210,12 +227,13 @@ async def handle_verify_claim(message: Dict[str, Any]) -> Optional[Dict[str, Any
         from .common import run_db_read
         from ...engine.request_budget import RequestBudget, RequestStopped, budget_scope, await_budgeted, DEFAULT_VERIFY_SECONDS
 
+        dispatched = time.perf_counter()
         try:
             budget = RequestBudget(payload.get("deadline_s", DEFAULT_VERIFY_SECONDS))
         except ValueError:
+            _log_verify_failure_audit({}, "error", caller_app_id, dispatched, {}, reason="invalid_deadline_s")
             return {"id": req_id, "status": "error", "error": "invalid_deadline_s"}
 
-        dispatched = time.perf_counter()
         worker_times = {}
         # Filled by verify_claim as it goes, so a request that never returns still leaves
         # a content-free audit line saying how far it got.
@@ -240,7 +258,7 @@ async def handle_verify_claim(message: Dict[str, Any]) -> Optional[Dict[str, Any
                 logger.info("truth verification worker terminal: stopped=%s elapsed_ms=%.3f",
                             budget.cancelled.is_set(), (worker_times["finished"] - dispatched) * 1000)
 
-        failure = "cancelled"
+        failure, retry_after = "cancelled", None
         try:
             with budget_scope(budget):
                 result = await await_budgeted(run_db_read(run), budget)
@@ -249,16 +267,23 @@ async def handle_verify_claim(message: Dict[str, Any]) -> Optional[Dict[str, Any
             failure = exc.reason
             raise
         except ComputeUnavailable as exc:
-            failure = exc.code
+            # compute_busy, compute_unavailable or compute_rate_limited: the code the caller's envelope carries.
+            failure, retry_after = exc.code, exc.retry_after
             raise
         except Exception:
             failure = "error"
             raise
         finally:
             if failure is not None:
-                _log_verify_failure_audit(progress, failure, caller_app_id, dispatched, worker_times)
+                _log_verify_failure_audit(progress, failure, caller_app_id, dispatched, worker_times,
+                                          retry_after=retry_after)
         received = time.perf_counter()
         audit = result.pop("_audit", None)
+        if not audit and "error" in result:
+            # verify_claim refused the request before it built an audit (unknown mode, no caller_app_id): an exit
+            # like any other, so it gets its line too.
+            _log_verify_failure_audit(progress, "error", caller_app_id, dispatched, worker_times,
+                                      reason=result["error"])
         if audit:
             # Progress markers are for the failure line; a finished request reports its timings instead.
             audit.pop("phase", None)
@@ -289,16 +314,24 @@ async def handle_verify_claim(message: Dict[str, Any]) -> Optional[Dict[str, Any
 
 
 _V2_EFFORTS = frozenset({"low", "high"})
-#: The longest wait a caller may ask for. 30 s: a verdict takes 11-15 s at the median on the owner's node and the
+#: The longest wait on a hosted model. 30 s: a verdict takes 11-15 s at the median on the owner's node and the
 #: p95 runs to 20-30 s (23 Oct 2026), and the Fun Camera lane keeps late verdicts rather than dropping them.
 _V2_MAX_DEADLINE_S = 30.0
+#: The longest wait a caller may ask for. It is a ceiling for a check on a LOCAL model, which is judged by progress
+#: (``verify_v2_models.LocalChat``: a first token within what this host's measured load and prompt speed need, then
+#: no gap in the tokens), the inbound lane's own ceiling (``truth_inbound.LOCAL_DEADLINE_S``). Any fixed cap sized
+#: on one machine fails on the next: on the owner's host on 8 Dec 2026 one warm call to the picked 27B took 32 to
+#: 48 s, so every check through this door ended ``unable`` at 30 s. A hosted check is held to ``_V2_MAX_DEADLINE_S``
+#: whatever the caller asks (``_fit_to_model``): the caller cannot know which side the owner picked.
+_V2_MAX_LOCAL_DEADLINE_S = 1800.0
 
 
 def _owner_claim_request(payload: Any):
     """Validate a verify_claim_owner payload into a ClaimRequest, or None. Never echoes the input back.
 
-    ``read_timeout_s`` (optional; the engine's READ_TIMEOUT_S when absent, which the engine bounds to the deadline) is
-    the reader's own cap, from 0.5 s up to the request's ``deadline_s``. ``source_kind`` (optional, default
+    ``deadline_s`` is from 0.5 s up to ``_V2_MAX_LOCAL_DEADLINE_S``; what the check then waits is decided by the model
+    it runs on (``_fit_to_model``). ``read_timeout_s`` (optional; the engine's READ_TIMEOUT_S when absent, which the
+    engine bounds to the deadline) is the reader's own cap, from 0.5 s up to the request's ``deadline_s``. ``source_kind`` (optional, default
     ``spoken``) names what the statement is: a spoken turn, a chat message, a transcript segment or a journal entry."""
     from ...query.verify_v2 import DEFAULT_DEADLINE_S, SOURCE_KINDS, ClaimRequest
 
@@ -313,7 +346,7 @@ def _owner_claim_request(payload: Any):
     effort, deadline = payload.get("effort", "high"), payload.get("deadline_s", DEFAULT_DEADLINE_S)
     if (said_at is not None and not isinstance(said_at, str)) or not isinstance(speaker, str) or effort not in _V2_EFFORTS:
         return None
-    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0.5 <= float(deadline) <= _V2_MAX_DEADLINE_S:
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0.5 <= float(deadline) <= _V2_MAX_LOCAL_DEADLINE_S:
         return None
     about_others = payload.get("about_others", False)
     if not isinstance(about_others, bool):
@@ -332,6 +365,23 @@ def _owner_claim_request(payload: Any):
     turns = [{"speaker": str(t.get("speaker") or "")[:60], "text": str(t.get("text") or "")[:1000]} for t in context]
     return ClaimRequest(statement=payload["statement"], context=turns, said_at=said_at, speaker=speaker[:60] or "owner",
                         effort=effort, deadline_s=float(deadline), about_others=about_others, **extra)
+
+
+def _fit_to_model(request: Any, chat: Any, reader_cap_given: bool) -> Any:
+    """The request as the model it runs on will be held to.
+
+    A local model is judged by progress, so the caller's ``deadline_s`` is the ceiling and, unless the caller set a
+    reader cap, the reader may use all of it (as on the inbound lane, ``truth_inbound.LOCAL_READ_TIMEOUT_S``): a cap
+    inside the ceiling would only bring back the timeout the progress rule replaced. A hosted model keeps the
+    30 s bound, and its reader cap stays inside it."""
+    from dataclasses import replace
+
+    from ...query.verify_v2_models import LocalChat
+
+    if isinstance(chat, LocalChat):
+        return request if reader_cap_given else replace(request, read_timeout_s=request.deadline_s)
+    deadline = min(request.deadline_s, _V2_MAX_DEADLINE_S)
+    return replace(request, deadline_s=deadline, read_timeout_s=min(request.read_timeout_s, deadline))
 
 
 @handles("verify_claim_owner")
@@ -365,8 +415,10 @@ async def handle_verify_claim_owner(message: Dict[str, Any]) -> Optional[Dict[st
     try:
         # The owner's model pick is a row in engine_config: read it on the worker, not the loop.
         pick = await run_db_read(device_pick)
+        chat = chat_for_setting(pick)
+        request = _fit_to_model(request, chat, "read_timeout_s" in (message.get("payload") or {}))
         result = await asyncio.wait_for(
-            verify_owner_claim(request, chat=chat_for_setting(pick), judges=judges_for_setting(pick),
+            verify_owner_claim(request, chat=chat, judges=judges_for_setting(pick),
                                gather_in_worker=run_db_read, to_thread=asyncio.to_thread),
             timeout=request.deadline_s + 2.0,
         )
@@ -625,6 +677,7 @@ async def handle_truth_own_claim_label(message: Dict[str, Any]) -> Optional[Dict
 # ``message_context`` (``query/message_context.py``): the turns around a message. The owner's app, and an owner agent on
 # the socket; the dispatcher has already held an agent to what its grant opens (``owner_agent_allowed_types``), so a
 # coding agent never reaches them. Every other class is refused before the payload is read. Reads: they write nothing.
+# The one write an app has is ``fact_feedback`` below, on a grant of its own.
 def _app_reader(principal: Any) -> Optional[str]:
     """"owner" or "agent" for a class this read serves, None for every other."""
     from ...principal import OWNER_AGENT, OWNER_APP
@@ -655,7 +708,7 @@ async def handle_pack_facts(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
     from ...query.pack_facts import PackFactsRequestError, parse_request, read
     from .common import run_db_read
 
-    granted = app_grant_of(principal).packs if reader == "agent" else None
+    granted = app_grant_of(principal).granted_packs() if reader == "agent" else None
     try:
         request = parse_request(message.get("payload"), granted)
     except PackFactsRequestError as exc:
@@ -675,6 +728,56 @@ async def handle_pack_facts(message: Dict[str, Any]) -> Optional[Dict[str, Any]]
         _log_query_failure("pack_facts", req_id, exc)
         return _truth_error(req_id, "pack_facts_unavailable")
     await _record_query_request(message, {}, tool="pack_facts")
+    return {"id": req_id, "status": "ok", "payload": result}
+
+
+# ``fact_feedback`` (``query/fact_feedback.py``, DR-72): the one thing an app may write. Not a read, so it is not in the
+# dispatcher's open types: on the real socket it is a dangerous change for every caller but an enrolled app whose grant
+# opens it (``core/handlers/__init__.py``, ``_app_granted_write``).
+@handles("fact_feedback")
+async def handle_fact_feedback(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """``{"fact_id", "reaction"?: love|like|sad|down|null, "rank"?: -3..3|null}`` -> the owner's reaction and rank on
+    one pack fact as stored after the write. An absent field is left as it was; null (or rank 0) takes it back.
+
+    Only an enrolled app on the socket whose grant gives feedback (``--feedback``), and only for a fact ``pack_facts``
+    would return to it now: any other fact, and an id that does not exist, get the one 404 ``fact_not_available``.
+    Every other class, and an app with reads only, is refused before the payload is read. Fixed codes, never the
+    input."""
+    req_id = message.get("id")
+    if not req_id:
+        return None
+    from ...mcp_clients import app_agent_of, app_grant_of
+    from ...principal import current_principal
+
+    principal = current_principal()
+    app = app_agent_of(principal) if _app_reader(principal) == "agent" else None
+    grant = app_grant_of(principal)
+    if not app or not grant.feedback:
+        return {"id": req_id, "status": "error", "code": 403, "error": "feedback_grant_required"}
+    from ...query.fact_feedback import (
+        NOT_AVAILABLE, FactFeedbackRequestError, FactNotAvailable, parse_request, record,
+    )
+    from .common import run_db_write
+
+    try:
+        request = parse_request(message.get("payload"))
+    except FactFeedbackRequestError as exc:
+        return _truth_error(req_id, str(exc))
+
+    def run(conn: Any) -> Dict[str, Any]:
+        from ...features.lifecycle.blackhole_guard import guard_from_message
+
+        return record(conn, request, app=app, guard=guard_from_message(conn, message),
+                      granted=grant.feedback if grant.everything else grant.packs, feedback=grant.feedback)
+
+    try:
+        result = await run_db_write(run)
+    except FactNotAvailable:
+        return {"id": req_id, "status": "error", "code": 404, "error": NOT_AVAILABLE}
+    except Exception as exc:  # noqa: BLE001
+        _log_query_failure("fact_feedback", req_id, exc)
+        return _truth_error(req_id, "fact_feedback_unavailable")
+    await _record_query_request(message, {}, tool="fact_feedback")
     return {"id": req_id, "status": "ok", "payload": result}
 
 

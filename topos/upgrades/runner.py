@@ -723,6 +723,10 @@ def _exec_derived_rebuild(step: Dict[str, Any], conn: sqlite3.Connection) -> Dic
                 from ..features.entities.mention_lineage import repair_mention_lineage
 
                 detail["targets"][name] = dict(repair_mention_lineage(conn) or {})
+            elif name == "owner_claim_trust":
+                from ..query.truth_checks import repair_trust
+
+                detail["targets"][name] = repair_trust(conn)
             elif name in ("timeline",):
                 from ..features.timeline_projection import repair_timeline_for_source
 

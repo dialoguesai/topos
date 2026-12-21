@@ -16,10 +16,11 @@ the next. What is owed is read before the write gate is taken (a wide window rea
 and the enqueue hold it.
 
 What is owed. A row of a chosen source from the last ``window_days`` days (the owner's setting, default
-:data:`WINDOW_DAYS`; by the row's own time), with text, and no ``truth_checks`` row yet: newest first, so turning the
+:data:`WINDOW_DAYS`; by the row's own time), with text, and no ``truth_checks`` row yet: normally newest first, so turning the
 lane on checks the past week, and a first sync of years of history does not queue years of checks unless the owner
 widens the window to backfill it, which the lane then works through newest first at the owner's rate, behind new
-rows. A row is checked once, unless its check came back ``unable``: then the lane checks it again
+rows. Earshot turns are picked oldest first so an earlier turn can supply evidence for later ones. A row is checked
+once, unless its check came back ``unable``: then the lane checks it again
 (:func:`recheck_due`, ``truth_checks.recheck_reason``) at once when the lane's model, effort or reader timeout is not
 the one that check ran with, else after :data:`RECHECK_COOLDOWN_S`; at most
 ``truth_checks.MAX_ATTEMPTS`` checks in all, never once the owner labelled it, and only while the row is still a
@@ -69,12 +70,19 @@ MAX_BATCH_SIZE = 200
 JOB_BUDGET_S = 60.0
 DEADLINE_S = 30.0
 EFFORT = "low"
-#: The reader's cap on the local model, inside DEADLINE_S. The first evening on the owner's node (23 Oct 2026) timed
-#: out 116 of 119 gate-passed rows at the engine's 8 s, which was sized for the hosted 70B; a deadline of 30 s leaves
-#: 10 s for retrieval and the one judge call at effort low.
-LOCAL_READ_TIMEOUT_S = 20.0
+#: The local model's deadline and reader cap: a ceiling, not an expectation. A local check is judged by progress
+#: (``verify_v2_models.LocalChat``): it waits for a first token as long as this host's measured load and prompt speed
+#: say it needs, then fails only when tokens stop. A fixed cap sized on one machine failed on the next: 20 s (23 Oct
+#: 2026) timed out most checks on the owner's own host on 7 Dec 2026, where a warm reader call took 45 to 56 s. A
+#: check that does end on the machine is deferred, not stored (``truth_checks.DEFERRED_TABLE``).
+LOCAL_DEADLINE_S = 1800.0
+LOCAL_READ_TIMEOUT_S = LOCAL_DEADLINE_S
+#: After a check the machine could not finish, the lane queues nothing new for this long: the host is busy or
+#: struggling, and the next row would most likely end the same way. Kept in memory: a restart starts afresh.
+MACHINE_WAIT_S = 300.0
 #: The reader's source kind for each truth source (``verify_v2.SOURCE_KINDS``).
 SOURCE_KINDS = {"imessage": "message", "signal": "message", "transcripts": "transcript", "journal": "journal"}
+EARSHOT_SOURCE_ID = "earshot_transcripts"
 #: How long an ``unable`` row waits before the same model, effort and reader timeout check it again.
 RECHECK_COOLDOWN_S = 6 * 3600
 CONTEXT_TURNS = 6
@@ -97,6 +105,19 @@ _OWNER_ROWS = {"conversation_messages": " AND (m.is_from_self = 1 OR LOWER(COALE
 WARM_LOCAL_ENV = "TOPOS_VERIFY_V2_WARM_LOCAL"
 #: The longest a load may take before the batch is deferred (a cold 9B behind a 27B unload took 76 s).
 WARM_TIMEOUT_S = 120.0
+
+
+_machine_wait_until = float("-inf")
+
+
+def machine_waiting(now: Optional[float] = None) -> bool:
+    """Whether the lane is waiting after a check the machine could not finish (MACHINE_WAIT_S)."""
+    return (time.monotonic() if now is None else now) < _machine_wait_until
+
+
+def _machine_wait() -> None:
+    global _machine_wait_until
+    _machine_wait_until = time.monotonic() + MACHINE_WAIT_S
 
 
 def warm_local_on() -> bool:
@@ -134,6 +155,10 @@ def truth_source_for_definition(source_def: Any) -> Optional[str]:
         return source_id
     if source_id == "voxterm_transcripts":
         return "transcripts"
+    from ..query.truth_checks import TRANSCRIPT_PARSER_ID
+
+    if str(getattr(source_def, "parser_id", "") or "") == TRANSCRIPT_PARSER_ID:
+        return "transcripts"  # a connector-declared transcript source (an app's recordings)
     group = str(getattr(source_def, "canonical_group_id", "") or "")
     if group == "journal":
         return "journal"
@@ -148,13 +173,14 @@ def _cutoff(now: datetime, window_days: int = WINDOW_DAYS) -> str:
     return (now - timedelta(days=window_days)).date().isoformat()
 
 
-def _chosen(sources: List[str]) -> List[Tuple[str, str, str, str, tuple]]:
+def _chosen(sources: List[str], conn: Any = None) -> List[Tuple[str, str, str, str, tuple]]:
     """For each checked table the chosen sources reach: (table, id column, time column, extra filter on ``m``, its
-    parameters). The one place that says which rows of a table belong to the chosen sources."""
-    from ..query.truth_checks import CONVERSATION_SOURCE_IDS
+    parameters). The one place that says which rows of a table belong to the chosen sources. ``conn`` adds the
+    installed transcript sources to ``transcripts``."""
+    from ..query.truth_checks import conversation_source_ids
 
     out: List[Tuple[str, str, str, str, tuple]] = []
-    source_ids = [sid for name in sources for sid in CONVERSATION_SOURCE_IDS.get(name, ())]
+    source_ids = [sid for name in sources for sid in conversation_source_ids(name, conn)]
     if source_ids:
         out.append(("conversation_messages", "message_id", "event_at",
                     f" AND m.source_id IN ({','.join('?' for _ in source_ids)})", tuple(source_ids)))
@@ -168,26 +194,78 @@ def _chosen(sources: List[str]) -> List[Tuple[str, str, str, str, tuple]]:
     return out
 
 
+def _owed_earshot(conn: Any, cutoff: str, now: datetime, limit: int, *, unchecked: str,
+                 deferred: bool) -> List[List[str]]:
+    """Select the oldest eligible Earshot turns before applying the batch limit."""
+    from ..query.truth_checks import DEFERRED_TABLE
+
+    retry_at = "d.retry_at" if deferred else "NULL"
+    join = (f"LEFT JOIN {DEFERRED_TABLE} d ON d.record_table = 'conversation_messages' AND d.record_id = m.message_id"
+            if deferred else "")
+    owner = _OWNER_ROWS["conversation_messages"] if OWNER_CLAIMS_ONLY else ""
+    rows = conn.execute(
+        f"""WITH pending AS (
+                SELECT m.message_id, m.conversation_id, julianday(m.event_at) AS said,
+                       MAX(CASE WHEN julianday({retry_at}) > julianday(?) THEN 1 ELSE 0 END) OVER (
+                           PARTITION BY m.conversation_id
+                           ORDER BY julianday(m.event_at), m.message_id
+                           ROWS UNBOUNDED PRECEDING
+                       ) AS waiting
+                FROM conversation_messages m {join}
+                WHERE m.source_id = ? AND (m.event_at >= ? OR {retry_at} IS NOT NULL)
+                  AND m.content IS NOT NULL AND TRIM(m.content) != ''{owner}{unchecked}
+            )
+            SELECT message_id FROM pending WHERE waiting = 0 ORDER BY said, message_id LIMIT ?""",
+        (now.isoformat(), EARSHOT_SOURCE_ID, cutoff, int(limit)),
+    ).fetchall()
+    return [["conversation_messages", record_id] for (record_id,) in rows]
+
+
 def owed(conn: Any, sources: List[str], limit: int, *, now: Optional[datetime] = None,
          window_days: int = WINDOW_DAYS) -> List[List[str]]:
-    """``[table, record_id]`` pairs still to check for the chosen sources from the last ``window_days``, newest first."""
-    from ..query.truth_checks import CHECKS_TABLE, _present
+    """``[table, record_id]`` pairs still to check for the chosen sources: first the deferred ones whose wait is over
+    (``truth_checks.DEFERRED_TABLE``, whatever their age), longest deferred first; then the last ``window_days``,
+    newest first. Earshot is a separate oldest-first queue between those groups. An Earshot turn waiting
+    out a deferral also holds later turns of its recording."""
+    from ..query.truth_checks import CHECKS_TABLE, DEFERRED_TABLE, _present
 
-    cutoff = _cutoff(now or datetime.now(timezone.utc), window_days)
+    moment = now or datetime.now(timezone.utc)
+    cutoff = _cutoff(moment, window_days)
     checked = _present(conn, CHECKS_TABLE)
+    deferred = _present(conn, DEFERRED_TABLE)
+    ready: List[Tuple[str, str, str]] = []
     found: List[Tuple[str, str, str]] = []
-    for table, id_column, time_column, extra, params in _chosen(sources):
+    earshot: List[List[str]] = []
+    for table, id_column, time_column, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         unchecked = (f" AND NOT EXISTS (SELECT 1 FROM {CHECKS_TABLE} t WHERE t.record_table='{table}' "
                      f"AND t.record_id=m.{id_column})") if checked else ""
+        if table == "conversation_messages" and EARSHOT_SOURCE_ID in params:
+            earshot = _owed_earshot(conn, cutoff, moment, limit, unchecked=unchecked, deferred=deferred)
+            extra += " AND m.source_id != ?"
+            params += (EARSHOT_SOURCE_ID,)
+        waiting = (f" AND NOT EXISTS (SELECT 1 FROM {DEFERRED_TABLE} d WHERE d.record_table='{table}' "
+                   f"AND d.record_id=m.{id_column} AND d.retry_at > ?)") if deferred else ""
         rows = conn.execute(
             f"SELECT m.{id_column}, m.{time_column} FROM {table} m WHERE m.{time_column} >= ? "
-            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked} "
-            f"ORDER BY m.{time_column} DESC LIMIT ?", (cutoff, *params, int(limit))).fetchall()
+            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked}{waiting} "
+            f"ORDER BY m.{time_column} DESC LIMIT ?",
+            (cutoff, *params, *((moment.isoformat(),) if deferred else ()), int(limit))).fetchall()
         found.extend((str(r[1] or ""), table, str(r[0])) for r in rows if r[0] is not None)
+        if deferred:
+            rows = conn.execute(
+                f"SELECT d.record_id, d.first_at FROM {DEFERRED_TABLE} d JOIN {table} m ON m.{id_column} = d.record_id "
+                f"WHERE d.record_table = '{table}' AND d.retry_at <= ? AND m.{time_column} < ? "
+                f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{unchecked} ORDER BY d.first_at LIMIT ?",
+                (moment.isoformat(), cutoff, *params, int(limit))).fetchall()
+            ready.extend((str(r[1] or ""), table, str(r[0])) for r in rows if r[0] is not None)
+    ready.sort(key=lambda item: item[0])
     found.sort(key=lambda item: item[0], reverse=True)
-    return [[table, record_id] for _, table, record_id in found[:limit]]
+    records = [[table, record_id] for _, table, record_id in ready]
+    records.extend(earshot)
+    records.extend([table, record_id] for _, table, record_id in found)
+    return records[:limit]
 
 
 def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
@@ -195,20 +273,24 @@ def recheck_due(conn: Any, sources: List[str], signature: Any, limit: int, *,
     """``[table, record_id]`` pairs of stored ``unable`` checks to run again (``truth_checks.recheck_reason`` against
     the lane's ``signature``), newest check first. Only rows the job will not skip: still a chosen source's row, with
     text, in its table (else a batch of skipped rows would queue itself again and again)."""
-    from ..query.truth_checks import CHECKS_TABLE, _present, recheck_reason, state_columns, state_of
+    from ..query.truth_checks import CHECKS_TABLE, DEFERRED_TABLE, _present, recheck_reason, state_columns, state_of
 
     if limit <= 0 or not _present(conn, CHECKS_TABLE):
         return []
     moment = now or datetime.now(timezone.utc)
     columns = state_columns(conn)
+    deferred = _present(conn, DEFERRED_TABLE)
+    waiting = (f" AND NOT EXISTS (SELECT 1 FROM {DEFERRED_TABLE} d WHERE d.record_table = c.record_table "
+               "AND d.record_id = c.record_id AND d.retry_at > ?)") if deferred else ""
     found: List[Tuple[bool, str, str, str]] = []
-    for table, id_column, _, extra, params in _chosen(sources):
+    for table, id_column, _, extra, params in _chosen(sources, conn):
         if not _present(conn, table):
             continue
         rows = conn.execute(
             f"SELECT c.created_at, c.record_id, {columns} FROM {CHECKS_TABLE} c JOIN {table} m "
             f"ON m.{id_column} = c.record_id WHERE c.record_table = ? AND c.verdict = 'unable' "
-            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}", (table, *params)).fetchall()
+            f"AND m.content IS NOT NULL AND TRIM(m.content) != ''{extra}{waiting}",
+            (table, *params, *((moment.isoformat(),) if deferred else ()))).fetchall()
         for created, record_id, *state in rows:
             why = recheck_reason(state_of(state), signature, now=moment, cooldown_s=RECHECK_COOLDOWN_S)
             if why:
@@ -244,6 +326,8 @@ def enqueue_truth_checks(conn: Any, *, now: Optional[datetime] = None) -> Option
     moment = now or datetime.now(timezone.utc)
     until = paused_until(conn)
     if settings["model"] == "hosted" and until is not None and until > moment:
+        return None
+    if machine_waiting():
         return None
     ensure_pipeline_jobs_schema(conn)
     in_flight = "SELECT 1 FROM pipeline_jobs WHERE kind=? AND status IN ('queued','running') LIMIT 1"
@@ -354,7 +438,7 @@ def _prepare(conn: Any, table: str, record_id: str, sources: List[str], signatur
         speaker=speaker_for_reader(record),
         about_others=not record["owner"],
         effort=EFFORT,
-        deadline_s=DEADLINE_S,
+        deadline_s=max(DEADLINE_S, float(signature[2] or 0)),  # the local ceiling (LOCAL_DEADLINE_S), else 30 s
         read_timeout_s=signature[2],
         source_kind=SOURCE_KINDS.get(record["source"], "message"),
         speaker_is_owner=bool(record["owner"]),
@@ -396,7 +480,7 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
     answer's ``reading`` (what the reader made of the row), the row also carries it, the main claim's polarity and
     polarity-blind key, the record's own time (``said_at``) and how many owner labels the check was shown."""
     from ..query.truth_checks import VERDICTS
-    from ..query.verify_v2 import VERSION, due_at_for, engine_sha16, reading_key
+    from ..query.verify_v2 import TRUST_FIRST, VERSION, due_at_for, engine_sha16, reading_key
 
     verdict, reason = result.get("verdict"), result.get("reason")
     contradicted = verdict == "contradicted"  # stored as no_evidence + the flag (truth_checks._ADDED_COLUMNS)
@@ -414,6 +498,8 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
         table, _, record_id = str(item.get("ref") or "").partition(":")
         if table and record_id:
             cited.append({"table": table, "record_id": record_id, "role": item.get("role"), "date": item.get("date")})
+    from ..query.truth_audit import timings
+
     latency = (result.get("timings_ms") or {}).get("total")
     reading = result.get("reading") if isinstance(result.get("reading"), dict) and result["reading"].get("claims") else None
     claim_key, polarity = reading_key(reading) if reading else (None, None)
@@ -425,19 +511,40 @@ def check_row(record: Dict[str, Any], result: Dict[str, Any], *, model: Optional
         "category": result.get("category"), "claim_text": (str(claim.get("text") or "") or None) if claim else None,
         "verdict": verdict, "reason": str(reason)[:120] if reason else None, "cited_refs": cited, "effort": EFFORT,
         "model": model, "latency_ms": latency, "read_timeout_s": read_timeout_s,
+        "timings_ms": timings(result.get("timings_ms")),
         "engine_version": str(result.get("version") or VERSION)[:80], "engine_sha16": engine_sha16() or None,
         "contradicted": contradicted,
         "reading_json": json.dumps(reading) if reading else None, "polarity": polarity, "claim_key": claim_key,
         "said_at": said_at, "owner_labels_shown": int(shown or 0) if isinstance(retrieve, dict) else None,
         "due_at": due_at_for(reading, said_at) if reading else None,
+        # TRUST_FIRST: the owner's claim that nothing backed and nothing went against is taken as true.
+        "trusted": bool(TRUST_FIRST and record["owner"] and verdict == "no_evidence" and not contradicted
+                        and str(claim.get("text") or "").strip() and not cited
+                        and reason not in ("contradicted", "partial_support") and not str(reason or "").startswith("waiting_until:")
+                        and claim.get("kind") != "intention"),
     }
 
 
 def _store(conn: Any, row: Dict[str, Any], attempt: int) -> Optional[str]:
-    """A first check is a new row; a later one replaces the ``unable`` row's result in place."""
-    from ..query.truth_checks import record_check, recheck
+    """A first check is a new row; a later one replaces the ``unable`` row's result in place. A record held for the
+    machine is no longer held once a check of it is stored."""
+    from ..query.truth_checks import record_check, recheck, undefer
 
-    return record_check(conn, row) if attempt <= 1 else recheck(conn, row, attempt)
+    stored = record_check(conn, row) if attempt <= 1 else recheck(conn, row, attempt)
+    undefer(conn, row["record_table"], row["record_id"])
+    return stored
+
+
+def _defer(conn: Any, table: str, record_id: str, cause: str) -> str:
+    from ..query.truth_checks import defer
+
+    return defer(conn, table, record_id, cause)
+
+
+def _undefer(conn: Any, table: str, record_id: str) -> None:
+    from ..query.truth_checks import undefer
+
+    undefer(conn, table, record_id)
 
 
 async def _verify(request: Any, chat: Any) -> Dict[str, Any]:
@@ -526,6 +633,8 @@ def _count_lane(conn: Any, daily: Dict[str, Dict[str, int]]) -> None:
 
 
 async def _run_batch(records, settings, chat, pace, signature, started, counts, tally, hosted, gate) -> Dict[str, Any]:
+    from ..query.truth_checks import machine_caused
+
     warming = not hosted and warm_local_on()
     if warming:
         counts.update({"warmed": 0, "warm_failed": 0, "warm_s": 0.0})
@@ -536,6 +645,7 @@ async def _run_batch(records, settings, chat, pace, signature, started, counts, 
             break
         prepared = await asyncio.to_thread(_db, _prepare, table, record_id, settings["sources"], signature)
         if prepared is None:
+            await asyncio.to_thread(_db, _undefer, table, record_id)  # no longer the lane's, or checked meanwhile
             counts["skipped"] += 1
             tally("unresolved", "skipped")
             continue
@@ -569,6 +679,16 @@ async def _run_batch(records, settings, chat, pace, signature, started, counts, 
             counts["paused"] = True
             counts["deferred"] = len(records) - index
             tally(record["source"], "paused")
+            tally(record["source"], "deferred", len(records) - index)
+            break
+        if result.get("verdict") == "unable" and machine_caused(result.get("reason")):
+            # The machine could not finish this check: nothing stored, no attempt spent, the record owed again after a
+            # wait, and the lane rests before it queues more (MACHINE_WAIT_S).
+            await asyncio.to_thread(_db, _defer, table, record_id, str(result.get("reason")))
+            _machine_wait()
+            counts["machine_deferred"] = 1
+            counts["machine_cause"] = str(result.get("reason"))[:60]
+            counts["deferred"] = len(records) - index
             tally(record["source"], "deferred", len(records) - index)
             break
         row = check_row(record, result, model=_model_label(chat), read_timeout_s=request.read_timeout_s, said_at=request.said_at)
