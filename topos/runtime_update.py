@@ -13,6 +13,7 @@ from typing import Optional
 import subprocess
 import sys
 import threading
+import tomllib
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 from urllib.error import URLError
@@ -241,6 +242,63 @@ def local_install_source(package_name: str = DEFAULT_PACKAGE_NAME) -> Optional[s
     return match.group(2) if match else None
 
 
+# An extra goes into the requirement string handed to uv, so only plain names
+# pass: letters, digits, "-", "_" and ".". Anything else is not an extra uv
+# wrote, and must not reach the command line as part of the requirement.
+_EXTRA_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _canonical_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _receipt_extras(receipt: str, package_name: str = DEFAULT_PACKAGE_NAME) -> list[str]:
+    """The extras this tool was installed with (`topos-node[telemetry]`), per uv's receipt.
+
+    `uv tool upgrade` keeps them on its own; the pinned path below reinstalls
+    by name, and a bare name drops them. On 30 Nov 2026 the app's updater
+    moved an install pinned at `topos-node[telemetry]==1.5.60` to 1.5.61 and
+    left it without the OpenTelemetry exporter: the node kept running and
+    simply stopped sending telemetry.
+
+    Returns [] for anything it cannot read — no receipt, bad TOML, an
+    `extras` that is not a list of names — so a damaged receipt costs the
+    extras, never the update. A single bad name is skipped, not the rest.
+    """
+    if not receipt:
+        return []
+    try:
+        requirements = tomllib.loads(receipt).get("tool", {}).get("requirements", [])
+    except (tomllib.TOMLDecodeError, AttributeError):
+        return []
+    if not isinstance(requirements, list):
+        return []
+    wanted = _canonical_name(package_name)
+    for requirement in requirements:
+        if not isinstance(requirement, dict):
+            continue
+        name = requirement.get("name")
+        if not isinstance(name, str) or _canonical_name(name) != wanted:
+            continue
+        extras = requirement.get("extras", [])
+        if not isinstance(extras, list):
+            _logger.warning("Ignoring the extras in %s's uv receipt: %r is not a list.", package_name, extras)
+            return []
+        kept: list[str] = []
+        for extra in extras:
+            if isinstance(extra, str) and _EXTRA_NAME_RE.fullmatch(extra):
+                if extra not in kept:
+                    kept.append(extra)
+            else:
+                _logger.warning("Ignoring extra %r in %s's uv receipt: not a valid extra name.", extra, package_name)
+        return kept
+    return []
+
+
+def _requirement_with_extras(package_name: str, extras: list[str]) -> str:
+    return f"{package_name}[{','.join(extras)}]" if extras else package_name
+
+
 def _installed_version_on_disk(package_name: str = DEFAULT_PACKAGE_NAME) -> Optional[str]:
     """What is in the tool's site-packages right now, read fresh from disk.
 
@@ -356,10 +414,13 @@ def apply_package_update(package_name: str = DEFAULT_PACKAGE_NAME, *, requires_p
     # install pinned to ==1.5.3 needs an unpinned reinstall to move to 1.5.4.
     # A reinstall rebuilds the environment, and without --python uv builds it
     # on whichever interpreter it prefers (3.14 on 24 Oct 2026), so name one.
+    # It also installs exactly the requirement named, so carry the receipt's
+    # extras: a bare name silently drops `[telemetry]`.
     if re.search(r'(?<![\w-])specifier\s*=\s*"[^"]+"', receipt):
         command = [
             uv, "tool", "install", "--force", "--upgrade",
-            "--python", target_python or _running_python(), package_name,
+            "--python", target_python or _running_python(),
+            _requirement_with_extras(package_name, _receipt_extras(receipt, package_name)),
         ]
     if target_python:
         _logger.warning(

@@ -101,3 +101,32 @@ def test_private_and_invalid_timing_fields_are_omitted():
     from topos.query.truth_audit import timings, failure_class
     assert timings({'read':float('nan'),'judge':float('inf'),'total':-1,'gate':True,'check':3}) == {'check':3}
     assert failure_class('model_unavailable:PRIVATE CANARY', 'unable') == 'model_unavailable:other'
+
+
+def test_trust_first_and_direct_owner_claim_citations_are_auditable(node):
+    parent = store.record_check(node.conn, attempt('a', 'no_evidence', trusted=True))
+    child = store.record_check(node.conn, attempt('b', 'supported', cited_refs=[
+        {'table': 'truth_checks', 'record_id': parent},
+        {'table': 'journal_entries', 'record_id': 'a'},
+    ]))
+    assert events(node.conn, parent)[0]['acceptance'] == 'trust_first'
+    assert events(node.conn, child)[0]['acceptance'] == 'no_trust_flag'
+    edges = node.conn.execute('SELECT edge_kind, parent_verdict FROM truth_evidence_edges').fetchall()
+    assert sorted(edges) == [
+        ('earlier_owner_claim_citation', 'no_evidence'),
+        ('source_record_reuse', 'no_evidence'),
+    ]
+    store.forget_records(node.conn, [('journal_entries', 'a')])
+    assert node.conn.execute('SELECT COUNT(*) FROM truth_evidence_edges').fetchone()[0] == 0
+
+
+def test_existing_trust_repair_records_a_correction_without_a_new_attempt(node, monkeypatch):
+    key = store.record_check(node.conn, attempt('a', 'supported'))
+    monkeypatch.setattr(store, 'trust_repairs', lambda _: {key: 'synthetic_delivery'})
+    assert store.repair_trust(node.conn) == {'synthetic_delivery': 1, 'trust': 0}
+    first, correction = events(node.conn, key)
+    assert first['verdict'] == correction['previous_verdict'] == 'supported'
+    assert correction['verdict'] == 'not_checkable'
+    assert correction['actor'] == 'node_upgrade'
+    assert correction['reason'] == 'synthetic_delivery'
+    assert correction['attempt'] == first['attempt'] == 1
