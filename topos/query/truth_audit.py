@@ -30,7 +30,7 @@ DDL = (
 def timings(value):
     if not isinstance(value, dict):
         return {}
-    return {k: v for k, v in value.items() if k in ('gate', 'read', 'retrieve', 'judge', 'check', 'total')
+    return {k: v for k, v in value.items() if k in ('gate', 'read', 'retrieve', 'retrieve_worker_wait', 'retrieve_worker_work', 'judge', 'check', 'total')
             and type(v) in (int, float) and math.isfinite(v) and v >= 0}
 
 
@@ -48,19 +48,27 @@ def failure_class(reason, verdict):
 
 
 def append(conn, check_id, kind, at, *, check=None, previous_label=None, label=None,
-           reason=None, evidence_ok=None, evidence_opened=None):
+           reason=None, evidence_ok=None, evidence_opened=None, previous_verdict=None):
     row = conn.execute('SELECT verdict, attempts, model, effort, read_timeout_s, latency_ms, '
-                       'engine_version, engine_sha16, source, speaker_kind, claim_text, owner_labels_shown, contradicted '
+                       'engine_version, engine_sha16, source, speaker_kind, claim_text, owner_labels_shown, contradicted, trusted '
                        'FROM truth_checks WHERE check_id=?', (check_id,)).fetchone()
     fields = ('verdict', 'attempt', 'model', 'effort', 'read_timeout_s', 'latency_ms',
-              'engine_version', 'engine_sha16', 'source', 'speaker_kind', 'claim_bearing', 'owner_labels_shown', 'contradicted')
+              'engine_version', 'engine_sha16', 'source', 'speaker_kind', 'claim_bearing', 'owner_labels_shown', 'contradicted', 'trusted')
     payload = dict(zip(fields, row))
     payload['claim_bearing'] = bool(payload['claim_bearing']) and payload['verdict'] != 'not_checkable'
+    payload['trusted'] = bool(payload['trusted'])
     payload['schema_version'] = 1
     if kind == 'attempt':
         payload.update(failure_class=failure_class(check.get('reason'), payload['verdict']),
-                       timings_ms=timings(check.get('timings_ms')), actor='verifier', acceptance='not_measured',
+                       timings_ms=timings(check.get('timings_ms')), actor='verifier',
+                       acceptance='trust_first' if payload['trusted'] else 'no_trust_flag',
                        cited_reference_count=len(check.get('cited_refs') or []))
+    elif kind == 'correction':
+        if reason not in ('trust', 'synthetic_delivery') or previous_verdict not in (
+            'supported', 'no_evidence', 'unable', 'not_checkable'
+        ):
+            raise ValueError('invalid claim audit correction')
+        payload.update(actor='node_upgrade', reason=reason, previous_verdict=previous_verdict)
     else:
         payload.update(previous_label=previous_label, label=label, actor='owner',
                        acceptance='owner_testimony' if label == 'true' else 'not_accepted' if kind in ('label', 'dismiss') else 'unchanged',
@@ -87,6 +95,11 @@ def _edges(conn, sequence, child, refs):
             parent = conn.execute('SELECT check_id, attempts, verdict, checked_at FROM truth_checks WHERE check_id=?',
                                   (obj[0][len('truth_check:'):],)).fetchone()
             kind = 'owner_label_citation'
+        elif table == 'truth_checks':
+            parent = conn.execute(
+                "SELECT check_id, attempts, verdict, checked_at FROM truth_checks "
+                "WHERE check_id=? AND speaker_kind='owner'", (record_id,)).fetchone()
+            kind = 'earlier_owner_claim_citation'
         else:
             parent = conn.execute('SELECT check_id, attempts, verdict, checked_at FROM truth_checks WHERE record_table=? AND record_id=?',
                                   (table, record_id)).fetchone()

@@ -1559,8 +1559,16 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
                     counts["excluded_refs"] = occurrence_refs(conn, claim_key(category, claim), claim.polarity, own=req.source_ref)
                 return found, counts
 
+            def timed_gather(conn):
+                worker_started = time.perf_counter()
+                r["timings_ms"]["retrieve_worker_wait"] = round((worker_started - t) * 1000, 1)
+                try:
+                    return gather_all(conn)
+                finally:
+                    r["timings_ms"]["retrieve_worker_work"] = round((time.perf_counter() - worker_started) * 1000, 1)
+
             try:
-                records, stats = await gather_in_worker(gather_all)
+                records, stats = await gather_in_worker(timed_gather)
                 excluded = list(req.exclude_refs or []) + list(stats.pop("excluded_refs", None) or [])
                 stats["excluded_occurrences"] = len(excluded)
                 evidence, dropped = select_evidence(records, req.statement, claim, now, source_ref=req.source_ref,
@@ -1614,7 +1622,7 @@ async def verify_owner_claim(req: ClaimRequest, *, chat, gather_in_worker, to_th
             results = await asyncio.gather(*(check(c) for c in claims))
         finally:
             # Preserve observed stage durations on failure; an unrun stage remains unknown.
-            for stage in ("retrieve", "judge"):
+            for stage in ("retrieve", "retrieve_worker_wait", "retrieve_worker_work", "judge"):
                 measured = [times[stage] for times in attempted_timings if stage in times]
                 if measured:
                     out["timings_ms"][stage] = max(measured)

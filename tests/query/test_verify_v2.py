@@ -1600,6 +1600,9 @@ def test_a_later_claim_is_backed_by_the_owners_earlier_one_through_the_engine(mo
     out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
                                             gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
     assert out["verdict"] == "supported" and out["evidence"][0]["ref"] == "truth_checks:chk1"
+    timings = out["timings_ms"]
+    assert 0 <= timings["retrieve_worker_wait"] <= timings["retrieve"]
+    assert 0 <= timings["retrieve_worker_work"] <= timings["retrieve"]
     monkeypatch.setattr(v2, "TRUST_FIRST", False)
     out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
                                             gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
