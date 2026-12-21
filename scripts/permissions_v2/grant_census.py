@@ -562,6 +562,10 @@ def capture_reason(conn, *, owner_id, identity, raw):
     import lane (`_import_proven`; capture_receipts, table ai_chat_messages) reads the same way: a pre-stamp prompt
     waits for the owner's receipt over the import, and a stamp by anything but the import door itself never proves
     an export row. A row the door did stamp fails only on its install's binding, which this rule does not name.
+
+    DR-81 (re-read 3 Dec 2026): capture_proven first asks `source_proof.reader_proven` for a source the node reads
+    itself (the coding-tool transcripts). Such a source is neither a capture source nor an export import, so this
+    still answers None for it and its unproven prompts keep the node's own code; nothing here refines them.
     """
     from topos.features.provenance.writer_class import WRITER_OWNER_IMPORT, normalize_writer_class
     from topos.permissions_v2.ai_chat_capture import USER_ROLES, capture_sources
@@ -2838,7 +2842,7 @@ PINNED: dict[str, str] = {
     "ai_chat_capture.attested_revisions":
         "485cd6b80dc8c3a86aa966ebb002e03419dd951d4fe3accef499bb48caeb58aa",
     "ai_chat_capture.capture_proven":
-        "f6f74f05af4a4276ed23ce59917372d109eea15665425e1560b72505ad894edf",
+        "8c9bbf5a2a12b2ec2b54c865a7b77fb7aa5a4f5ae0c553ef950dba222f6759d3",
     "ai_chat_capture.capture_sources":
         "9bb8e5588c6f983a46a24a182961ad8fae8054aacb5734545af1b14392b9c91c",
     "ai_chat_capture.certified_dataset":

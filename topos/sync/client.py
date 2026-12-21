@@ -6,11 +6,8 @@ import asyncio
 import base64
 import json
 import logging
-import ssl
 from typing import Any, Callable, Dict, Optional
 
-import certifi
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config.settings import settings
@@ -24,6 +21,7 @@ from ..core.connection_resilience import (
     is_fatal_connection_category,
     utc_now_iso,
 )
+from ..core.relay_transport import RelayConnect as connect, relay_connection_options
 
 logger = logging.getLogger("topos.sync")
 
@@ -127,18 +125,17 @@ class SyncClient:
 
     async def _run(self) -> None:
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        ssl_context = None
-        if self.sync_url.startswith("wss://"):
-            ssl_context = ssl.create_default_context(cafile=certifi.where())
-            if not self.verify_ssl:
-                ssl_context.check_hostname = False
-                ssl_context.verify_mode = ssl.CERT_NONE
+        if not self.verify_ssl:
+            logger.warning("CONTROL_PLANE_VERIFY_SSL=false is ignored for TLS relay connections")
+        options = None
 
         while not self._stop.is_set():
             self._set_state("connecting")
             self._attempt += 1
             try:
-                async with connect(self.sync_url, additional_headers=headers, ssl=ssl_context) as ws:
+                if options is None:
+                    options = relay_connection_options(self.sync_url, ca_file=settings.control_plane_ca_file)
+                async with connect(self.sync_url, additional_headers=headers, **options) as ws:
                     self._ws = ws
                     self._connected = True
                     self._set_state("connected")

@@ -32,8 +32,11 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(cmd, "_socket", Socket)
     monkeypatch.setattr(cmd, "_tty", lambda: False)
     monkeypatch.setattr("topos.uds.write_owner_confirmation", lambda: tokens.append("token") or "token")
-    def run(*args):
-        return CliRunner().invoke(cmd.add_command, [str(definition), "--sample", str(sample), *args], catch_exceptions=False)
+    def run(*args, input=None):
+        return CliRunner().invoke(
+            cmd.add_command, [str(definition), "--sample", str(sample), *args],
+            input=input, catch_exceptions=False,
+        )
     return definition, sample, plan, receipt, calls, tokens, run
 
 
@@ -72,11 +75,19 @@ def test_changed_handoff_files_refused_before_socket(flow):
 
 
 def test_decline_does_not_create_confirmation(flow, monkeypatch):
-    *_, calls, tokens, run = flow
+    _, _, plan, _, calls, tokens, run = flow
+    plan["sample"]["normalized_preview"] = [{"record_id": "one", "content": "Synthetic rehearsal"}]
+    plan["warnings"] = ["Imported data follows this Topos's existing access and sharing rules."]
     monkeypatch.setattr(cmd, "_tty", lambda: True)
-    monkeypatch.setattr(click, "confirm", lambda *a, **k: False)
-    result = run()
+    result = run(input="\n")
     assert result.exit_code == 0 and "Nothing changed" in result.output
+    before_prompt, prompt, _ = result.output.partition("Add this private source and import this sample? [y/N]")
+    assert prompt
+    _, summary, review = before_prompt.partition("Add Personal notes (personal_notes)")
+    assert summary
+    assert "Import sample.json" in review
+    assert "Synthetic rehearsal" in review
+    assert review.rstrip().endswith("Imported data follows this Topos's existing access and sharing rules.")
     assert len(calls) == 1 and not tokens
 
 

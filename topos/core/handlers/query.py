@@ -314,16 +314,24 @@ async def handle_verify_claim(message: Dict[str, Any]) -> Optional[Dict[str, Any
 
 
 _V2_EFFORTS = frozenset({"low", "high"})
-#: The longest wait a caller may ask for. 30 s: a verdict takes 11-15 s at the median on the owner's node and the
+#: The longest wait on a hosted model. 30 s: a verdict takes 11-15 s at the median on the owner's node and the
 #: p95 runs to 20-30 s (23 Oct 2026), and the Fun Camera lane keeps late verdicts rather than dropping them.
 _V2_MAX_DEADLINE_S = 30.0
+#: The longest wait a caller may ask for. It is a ceiling for a check on a LOCAL model, which is judged by progress
+#: (``verify_v2_models.LocalChat``: a first token within what this host's measured load and prompt speed need, then
+#: no gap in the tokens), the inbound lane's own ceiling (``truth_inbound.LOCAL_DEADLINE_S``). Any fixed cap sized
+#: on one machine fails on the next: on the owner's host on 8 Dec 2026 one warm call to the picked 27B took 32 to
+#: 48 s, so every check through this door ended ``unable`` at 30 s. A hosted check is held to ``_V2_MAX_DEADLINE_S``
+#: whatever the caller asks (``_fit_to_model``): the caller cannot know which side the owner picked.
+_V2_MAX_LOCAL_DEADLINE_S = 1800.0
 
 
 def _owner_claim_request(payload: Any):
     """Validate a verify_claim_owner payload into a ClaimRequest, or None. Never echoes the input back.
 
-    ``read_timeout_s`` (optional; the engine's READ_TIMEOUT_S when absent, which the engine bounds to the deadline) is
-    the reader's own cap, from 0.5 s up to the request's ``deadline_s``. ``source_kind`` (optional, default
+    ``deadline_s`` is from 0.5 s up to ``_V2_MAX_LOCAL_DEADLINE_S``; what the check then waits is decided by the model
+    it runs on (``_fit_to_model``). ``read_timeout_s`` (optional; the engine's READ_TIMEOUT_S when absent, which the
+    engine bounds to the deadline) is the reader's own cap, from 0.5 s up to the request's ``deadline_s``. ``source_kind`` (optional, default
     ``spoken``) names what the statement is: a spoken turn, a chat message, a transcript segment or a journal entry."""
     from ...query.verify_v2 import DEFAULT_DEADLINE_S, SOURCE_KINDS, ClaimRequest
 
@@ -338,7 +346,7 @@ def _owner_claim_request(payload: Any):
     effort, deadline = payload.get("effort", "high"), payload.get("deadline_s", DEFAULT_DEADLINE_S)
     if (said_at is not None and not isinstance(said_at, str)) or not isinstance(speaker, str) or effort not in _V2_EFFORTS:
         return None
-    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0.5 <= float(deadline) <= _V2_MAX_DEADLINE_S:
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not 0.5 <= float(deadline) <= _V2_MAX_LOCAL_DEADLINE_S:
         return None
     about_others = payload.get("about_others", False)
     if not isinstance(about_others, bool):
@@ -357,6 +365,23 @@ def _owner_claim_request(payload: Any):
     turns = [{"speaker": str(t.get("speaker") or "")[:60], "text": str(t.get("text") or "")[:1000]} for t in context]
     return ClaimRequest(statement=payload["statement"], context=turns, said_at=said_at, speaker=speaker[:60] or "owner",
                         effort=effort, deadline_s=float(deadline), about_others=about_others, **extra)
+
+
+def _fit_to_model(request: Any, chat: Any, reader_cap_given: bool) -> Any:
+    """The request as the model it runs on will be held to.
+
+    A local model is judged by progress, so the caller's ``deadline_s`` is the ceiling and, unless the caller set a
+    reader cap, the reader may use all of it (as on the inbound lane, ``truth_inbound.LOCAL_READ_TIMEOUT_S``): a cap
+    inside the ceiling would only bring back the timeout the progress rule replaced. A hosted model keeps the
+    30 s bound, and its reader cap stays inside it."""
+    from dataclasses import replace
+
+    from ...query.verify_v2_models import LocalChat
+
+    if isinstance(chat, LocalChat):
+        return request if reader_cap_given else replace(request, read_timeout_s=request.deadline_s)
+    deadline = min(request.deadline_s, _V2_MAX_DEADLINE_S)
+    return replace(request, deadline_s=deadline, read_timeout_s=min(request.read_timeout_s, deadline))
 
 
 @handles("verify_claim_owner")
@@ -390,8 +415,10 @@ async def handle_verify_claim_owner(message: Dict[str, Any]) -> Optional[Dict[st
     try:
         # The owner's model pick is a row in engine_config: read it on the worker, not the loop.
         pick = await run_db_read(device_pick)
+        chat = chat_for_setting(pick)
+        request = _fit_to_model(request, chat, "read_timeout_s" in (message.get("payload") or {}))
         result = await asyncio.wait_for(
-            verify_owner_claim(request, chat=chat_for_setting(pick), judges=judges_for_setting(pick),
+            verify_owner_claim(request, chat=chat, judges=judges_for_setting(pick),
                                gather_in_worker=run_db_read, to_thread=asyncio.to_thread),
             timeout=request.deadline_s + 2.0,
         )

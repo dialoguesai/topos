@@ -10,10 +10,11 @@ import json
 import logging
 import hashlib
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ...sources.definitions import CANONICAL_ADDRESS_BOOK_SOURCE_ID
 from ..db.write_gate import batched_writes, commit_connection, with_db_write
+from .speaker_contacts import SpeakerNames, is_owner_contact, self_contact_id
 
 logger = logging.getLogger("topos.storage.canonical.conversations_tables")
 
@@ -492,10 +493,31 @@ class ConversationsTablesManager:
                         out.append(val.strip())
             return out
 
-        def _upsert_contact(rec: Dict[str, Any]) -> Optional[str]:
+        speaker_names: Optional[SpeakerNames] = None
+
+        def _speaker_contact(rec: Dict[str, Any], sender_id: str, is_self: int) -> Optional[Tuple[str, Optional[str]]]:
+            """(contact id, display name) for a transcript speaker, or None to key it by its label.
+
+            The owner's line goes to the owner's own contact, not to a contact named after the
+            label. Anyone else goes to the one address-book person the label names, in this
+            dataset (the same hash key the address book used, so a person's messages and
+            transcript lines meet on one contact)."""
+            nonlocal speaker_names
+            if is_self:
+                return self_contact_id(self.conn, dataset_id), None
+            if speaker_names is None:
+                speaker_names = SpeakerNames.load(self.conn, dataset_id)
+            match = speaker_names.match(sender_id)
+            if match is None:
+                return None
+            key, name = match
+            return f"{dataset_id}:contact:{key}", name
+
+        def _upsert_contact(rec: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+            """(contact id, the contact this sender pointed at before, when that was another one)."""
             sender_id = str(rec.get("sender_id") or "").strip()
             if not sender_id:
-                return None
+                return None, None
             sender_identifier_type = _normalize_identifier_type(sender_id)
             is_self = 1 if (rec.get("from_self") is True or rec.get("is_from_self") is True or sender_id.lower() == "self") else 0
             row = self.conn.execute(
@@ -510,13 +532,20 @@ class ConversationsTablesManager:
                 """,
                 (dataset_id, sender_id, source_id, source_id),
             ).fetchone()
-            if row and row[0]:
-                contact_id = str(row[0])
+            known = str(row[0]) if row and row[0] else None
+            display_name = _extract_display_name(rec)
+            speaker = _speaker_contact(rec, sender_id, is_self) if rec.get("sender_is_name") is True else None
+            if speaker is not None:
+                contact_id, display_name = speaker[0], speaker[1] or display_name
+            elif known and not (rec.get("sender_is_name") is True and is_owner_contact(self.conn, known)):
+                # A speaker label the owner once said is theirs does not make the next
+                # speaker with that label the owner: only the line's own flag does.
+                contact_id = known
             else:
                 key = f"{sender_identifier_type}:{sender_id}"
                 digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
                 contact_id = f"{dataset_id}:contact:{digest}"
-            display_name = _extract_display_name(rec)
+            previous = known if known and known != contact_id else None
             usernames_json = _merge_known_usernames_json(
                 (
                     self.conn.execute(
@@ -563,7 +592,7 @@ class ConversationsTablesManager:
                     contact_id,
                 ),
             )
-            return contact_id
+            return contact_id, previous
 
         conversations_created = 0
         messages_created = 0
@@ -583,7 +612,15 @@ class ConversationsTablesManager:
                     self._upsert_conversation_row(conversation_id, dataset_id, source_id)
                     seen_conversation_ids.add(key)
                     conversations_created += 1
-                contact_id = _upsert_contact(rec)
+                contact_id, previous = _upsert_contact(rec)
+                if previous and rec.get("sender_is_name") is True:
+                    # The speaker now resolves to someone else (the owner, or an
+                    # address-book person): this conversation no longer has the old one.
+                    self.conn.execute(
+                        f"DELETE FROM {CONVERSATION_PARTICIPANTS_TABLE} WHERE conversation_id = ? AND dataset_id = ?"
+                        " AND source_id = ? AND contact_id = ?",
+                        (conversation_id, dataset_id, source_id, previous),
+                    )
                 if contact_id:
                     part_key = (conversation_id, contact_id)
                     if part_key not in participants_seen:
@@ -633,6 +670,7 @@ class ConversationsTablesManager:
                     "source_id": source_id,
                     "metadata_json": metadata_json,
                     "is_from_self": rec.get("is_from_self") is True or rec.get("from_self") is True,
+                    "sender_is_name": rec.get("sender_is_name") is True,
                     "owner_user_id": rec.get("owner_user_id"),
                     "source_record_id": message_id,
                     "writer_class": writer_class,

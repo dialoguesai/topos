@@ -30,6 +30,11 @@ A grantee's write (``cp_relay``), a third party, the owner's automation, the
 owner's socket without a capture app, and an owner write from any other app
 never pass. ``local_legacy`` does not either: the shared key is not a capture.
 
+A source the node reads itself (the coding-tool transcripts, ``local_sync``) has
+no capture app at all. DR-81 (3 Dec 2026) proves its user-role rows by the
+reader's own write into the source's one live install
+(``source_proof.reader_proven``); the parent and role checks above still apply.
+
 Pre-stamp rows are never re-labelled. The owner runs a one-time attestation
 (``topos/api/permissions_ai_chat_capture.py``, owner socket only): a preview
 names the rows by count and digest, and the owner confirms that exact digest.
@@ -265,6 +270,10 @@ def capture_proven(conn, *, owner_id: str, identity_source_id: str, row: dict) -
     apps = capture_sources(conn, owner_id).get(source_id)
     if not _parent_bound(conn, owner_id=owner_id, source_id=source_id, conversation_id=row.get("conversation_id")):
         return False
+    from .source_proof import reader_proven
+    # A source the node reads itself (DR-81) has no capture app and no import door: its reader's own write.
+    if reader_proven(conn, owner_id=owner_id, row=row):
+        return True
     if not apps:
         return _import_proven(conn, owner_id=owner_id, row=row)
     writer = normalize_writer_class(row.get("writer_class"))

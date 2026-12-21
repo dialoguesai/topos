@@ -27,20 +27,26 @@ class OpenAIClient:
         prompt: str,
         max_tokens: Optional[int],
         temperature: Optional[float],
+        model: Optional[str] = None,
+        effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         url = f"{self.base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
+        selected = model or settings.openai_model
+        gpt5 = selected.startswith("gpt-5")
         payload: Dict[str, Any] = {
-            "model": settings.openai_model,
+            "model": selected,
             "messages": [
                 {"role": "system", "content": "You are a concise assistant."},
                 {"role": "user", "content": prompt},
             ],
         }
         if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
-        if temperature is not None:
+            payload["max_completion_tokens" if gpt5 else "max_tokens"] = max_tokens
+        if temperature is not None and not gpt5:
             payload["temperature"] = temperature
+        if gpt5 and effort is not None:
+            payload["reasoning_effort"] = effort
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -63,7 +69,10 @@ class OpenAIClient:
         try:
             message = data["choices"][0]["message"]["content"]
             usage = data.get("usage", {})
+            served_model = data["model"]
+            if not isinstance(served_model, str) or not served_model.strip():
+                raise ValueError("missing response model")
         except Exception as exc:  # noqa: BLE001
             raise OpenAIError("invalid_response") from exc
 
-        return {"output": message, "usage": usage}
+        return {"output": message, "model": served_model, "usage": usage}

@@ -952,7 +952,7 @@ def _run_locked(
 ) -> Dict[str, Any]:
     from .canonical_pipeline import canonicalize_normalized_batch
     from .local_sync import _emit_sync_progress, _request_disclosure, _resolve_sync_start_unix
-    from ..features.provenance.writer_class import WRITER_OWNER_APP
+    from ..features.provenance.writer_class import WRITER_OWNER_APP, node_reader_app_id
     from ..sources.registry import REGISTRY
     from ..storage.raw.raw_tables_manager import RawTablesManager
 
@@ -1095,7 +1095,8 @@ def _run_locked(
                 result = canonicalize_normalized_batch(
                     db_conn, source_def, normalized,
                     dataset_id=dataset_id, sync_batch_id=sync_batch_id, parser_cls=parser_cls,
-                    writer_class=WRITER_OWNER_APP, writer_dataset_id=dataset_id,
+                    writer_class=WRITER_OWNER_APP, writer_app_id=node_reader_app_id(source_id),
+                    writer_dataset_id=dataset_id,
                 )
                 if result.errors and not result.canonical_records and not result.messages_created:
                     first = result.errors[0]

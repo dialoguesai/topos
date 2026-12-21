@@ -8,8 +8,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from .steps import plan_signature
 from .schema import ensure_routines_schema
-from ..storage.db.write_gate import commit_connection, with_db_write
+from ..storage.db.write_gate import batched_writes, commit_connection, with_db_write
 
 ACTIVE_RUN_STATUSES = frozenset({"queued", "waiting_for_engine", "running"})
 MAX_ROUTINES_PER_OWNER = 10
@@ -191,6 +192,7 @@ def create_routine(
     now = _now_iso()
     from .permissions import validate_query_permissions
     body = validate_query_permissions(payload)
+    plan_signature(body)
     body["id"] = rid
     body["owner_user_id"] = uid
     body["created_at"] = body.get("created_at") or now
@@ -234,6 +236,7 @@ def patch_routine(
         return None
     from .permissions import validate_query_permissions
     merged = validate_query_permissions({**existing, **payload})
+    plan_signature(merged)
     now = _now_iso()
     merged["updated_at"] = now
     index = _routine_index_fields(merged)
@@ -294,6 +297,44 @@ def list_due_scheduled_routines(conn, *, engine_id: str, now: Optional[datetime]
         (str(engine_id).strip(), instant),
     )
     return [_routine_row_to_api(dict(row)) for row in cur.fetchall()]
+
+
+def earliest_scheduled_run_at(conn) -> Optional[str]:
+    """The earliest ``next_run_at`` among this node's enabled, scheduled routines, as ISO-8601 UTC, or None when it
+    has none. The rows ``list_due_scheduled_routines`` would return once their time comes, for every engine id here.
+
+    For the idle-sleep request (``topos/idle_sleep.py``), which tells the control plane when this node next has
+    something to do. A read only: it does not open the schema first, because that is a write under the write gate,
+    and a node that has never stored a routine has no table, which reads as none. The times are compared as times,
+    not as text: a row written with another offset still sorts where it belongs. A value that is not a time is
+    skipped."""
+    import sqlite3
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT next_run_at FROM routines
+            WHERE deleted_at IS NULL
+              AND enabled = 1
+              AND trigger_type IN ('weekly', 'scheduled')
+              AND next_run_at IS NOT NULL
+            """
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+    earliest: Optional[datetime] = None
+    for row in rows:
+        try:
+            moment = datetime.fromisoformat(str(row[0]).strip())
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        if earliest is None or moment < earliest:
+            earliest = moment
+    return None if earliest is None else earliest.astimezone(timezone.utc).isoformat()
 
 
 def advance_next_run_at(conn, routine_id: str, *, next_run_at: str) -> None:
@@ -417,7 +458,8 @@ def create_run(
     limit = run_quota_policy()["limit"]
     if limit is not None and count_runs_last_24h(conn, owner_user_id=uid, engine_id=eid) >= limit:
         raise ValueError("RUN_RATE_LIMIT")
-    if not get_routine(conn, owner_user_id=uid, routine_id=routine_id):
+    routine = get_routine(conn, owner_user_id=uid, routine_id=routine_id)
+    if not routine:
         raise ValueError("NOT_FOUND")
     if has_active_run(conn, routine_id):
         raise ValueError("ACTIVE_RUN")
@@ -432,6 +474,11 @@ def create_run(
     run_id = str(run_payload.get("id") or uuid4())
     now = _now_iso()
     body = deepcopy(run_payload)
+    body.pop("shared_worker", None)
+    signature = plan_signature(routine)
+    if signature:
+        body["shared_worker"] = {"signature": signature, "total": len(routine["shared_worker_steps"]),
+                                 "completed": 0, "phase": "ready"}
     body["id"] = run_id
     body["routine_id"] = str(routine_id)
     body["owner_user_id"] = uid
@@ -514,32 +561,44 @@ def list_runs(conn, *, owner_user_id: str, routine_id: str, limit: int = 50) -> 
 
 def update_run(conn, run_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ensure_routines_schema(conn)
-    cur = conn.execute(
-        "SELECT id, routine_id, owner_user_id, engine_id, status, idempotency_key, payload_json, updated_at FROM routine_runs WHERE id = ?",
-        (str(run_id),),
-    )
-    row = cur.fetchone()
-    if not row:
-        return None
-    data = dict(row)
-    payload = _json_load(data.get("payload_json"))
-    payload.update(patch)
-    now = _now_iso()
-    payload["updated_at"] = now
-    status = str(payload.get("status") or data.get("status") or "queued")
-    with with_db_write():
+    with batched_writes(conn):
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "SELECT id, routine_id, owner_user_id, engine_id, status, idempotency_key, payload_json, updated_at FROM routine_runs WHERE id = ?",
+            (str(run_id),),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        payload = _json_load(data.get("payload_json"))
+        if "shared_worker" in patch:
+            raise ValueError("STEP_PROGRESS_IS_NODE_OWNED")
+        if data["status"] == "cancelled":
+            return _run_row_to_api(data)
+        if payload.get("shared_worker"):
+            if data["status"] not in ACTIVE_RUN_STATUSES:
+                return _run_row_to_api(data)
+            native = payload["shared_worker"].get("mode") == "native"
+            if native and patch.get("status") == "completed" and payload["shared_worker"]["phase"] != "ready":
+                raise ValueError("STEP_STILL_EXECUTING")
+            if patch.get("status") == "running" or (not native and patch.get("status") == "completed"):
+                raise ValueError("STEP_PROGRESS_IS_NODE_OWNED")
+        payload.update(patch)
+        if (payload.get("shared_worker") or {}).get("mode") == "native" and patch.get("status") == "completed":
+            payload["shared_worker"]["phase"] = "done"
+        now = _now_iso()
+        payload["updated_at"] = now
+        status = str(payload.get("status") or data.get("status") or "queued")
         conn.execute(
-            """
-            UPDATE routine_runs SET status = ?, payload_json = ?, updated_at = ?
-            WHERE id = ?
-            """,
+            "UPDATE routine_runs SET status = ?, payload_json = ?, updated_at = ? WHERE id = ?",
             (status, json.dumps(payload, separators=(",", ":"), default=str), now, str(run_id)),
         )
-        commit_connection(conn)
-    data["status"] = status
-    data["payload_json"] = json.dumps(payload)
-    data["updated_at"] = now
-    return _run_row_to_api(data)
+        data["status"] = status
+        data["payload_json"] = json.dumps(payload)
+        data["updated_at"] = now
+        return _run_row_to_api(data)
 
 
 def list_waiting_runs_for_owner(conn, *, owner_user_id: str, engine_id: str) -> List[Dict[str, Any]]:

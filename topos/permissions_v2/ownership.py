@@ -13,7 +13,8 @@ This module puts both behind one relayed owner message, in the screens' terms:
 - ``list``: ``apps``, one entry per (app, kind) for every app whose stamped writes landed in one of the three tables
   and every app a live receipt names; ``yours`` when the node accepts that app's rows now (first-party, D4: on the
   capture list for its source, or vouched for by a live receipt), ``not_yours`` when the owner's latest word on it is
-  "not mine", ``needs_ok`` otherwise. ``older``: one group per (source, kind) of the rows written before the node
+  "not mine", ``needs_ok`` otherwise. Since DR-81 (3 Dec 2026) every ``app:source`` pair on the list is first-party
+  for that source, not only OD-39's; an app the owner already called "not mine" stays ``not_yours``. ``older``: one group per (source, kind) of the rows written before the node
   recorded writers that a receipt could still cover, with ``before``, the day the node began recording writers on
   that table. Each with the module's fixed statement and its preview digest over exactly the rows a "mine" would
   cover now (``null`` for a first-party app, and for an entry nothing can cover now).
@@ -39,6 +40,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from . import ai_chat_capture, capture_receipts
+from ..features.provenance.writer_class import NODE_READER_APP_PREFIX
 from .canonical import PolicyError, digest
 
 #: The tables whose rows a receipt can prove, and their kinds (A2A-5 §4.2's words).
@@ -117,7 +119,8 @@ def _stamped(conn) -> dict:
         for source_id, app_id, rows in conn.execute(
                 f"SELECT source_id, writer_app_id, COUNT(*) FROM {table} WHERE writer_class='owner_app' "
                 "AND writer_app_id IS NOT NULL GROUP BY source_id, writer_app_id"):
-            if isinstance(source_id, str) and source_id and isinstance(app_id, str) and app_id:
+            if (isinstance(source_id, str) and source_id and isinstance(app_id, str) and app_id
+                    and not app_id.startswith(NODE_READER_APP_PREFIX)):   # the node's own reader is no app
                 found[(table, source_id, app_id)] = int(rows)
     return found
 
@@ -147,10 +150,17 @@ def _decisions(conn, owner_id: str) -> list:
                         "WHERE owner_id=? AND decision='not_mine'", (owner_id,)).fetchall()
 
 
-def _first_party(unit: Unit) -> bool:
-    """D4: on the node's capture list for its source. The node honours that list for OD-39's source only."""
-    return (unit.table == "ai_chat_messages" and unit.source_id == ai_chat_capture.OD39_SOURCE_ID
-            and unit.app_id in ai_chat_capture._od39_app_ids())
+def _first_party(conn, owner_id: str, unit: Unit) -> bool:
+    """D4: on the node's capture list for its source.
+
+    OD-39's source for every owner; since DR-81 every other ``app:source`` pair on the list too, unless this
+    owner's latest word on the app is "not mine" (``capture_receipts.default_apps``).
+    """
+    if unit.capture:
+        return (unit.source_id == ai_chat_capture.OD39_SOURCE_ID
+                and unit.app_id in ai_chat_capture._od39_app_ids())
+    return unit.app_id in capture_receipts.default_apps(conn, owner_id=owner_id, table=unit.table,
+                                                        source_id=unit.source_id)
 
 
 def _accepted(conn, owner_id: str, unit: Unit) -> bool:
@@ -235,7 +245,7 @@ def entries(conn, *, owner_id: str, resource_id) -> list:
         listed = sum(rows for (_r, table, source_id, app, _a, revoked, rows) in receipts
                      if revoked is None and app == app_id and Unit(table, source_id, app) in members)
         items = sum(stamped.get((unit.table, unit.source_id, app_id), 0) for unit in members) + listed
-        first_party = all(_first_party(unit) for unit in members)
+        first_party = all(_first_party(conn, owner_id, unit) for unit in members)
         previews = [None if first_party else _preview(conn, owner_id, unit, resource_id) for unit in members]
         statement = (ai_chat_capture.STATEMENT if members[0].capture
                      else capture_receipts.family_of(members[0].table).statement)
@@ -358,9 +368,11 @@ def confirm(conn, *, owner_id: str, resource_id, item_type: str, item_id: str, d
     if entry is None:
         raise Refused("preview_stale")
     if entry.first_party:
-        if decision == "not_mine":
-            raise Refused("item_unknown")   # installing a first-party app is the statement (D4)
-        return {"state": "yours", "receipt_id": None}
+        if decision != "not_mine":
+            return {"state": "yours", "receipt_id": None}
+        if any(unit.capture for unit in entry.units):
+            raise Refused("item_unknown")   # installing the OD-39 capture app is the statement (D4)
+        # DR-81's default is the owner's to refuse: "not mine" takes the app off it (capture_receipts.default_apps).
     if decision == "not_mine":
         for receipt_id, table in _live_receipts_of(conn, owner_id, entry):
             _revoke(conn, owner_id, receipt_id, table, now)
@@ -390,7 +402,7 @@ def withdraw(conn, *, owner_id: str, resource_id, receipt_id, now: Optional[int]
         raise Refused("receipt_revoked")
     _receipt, table, source_id, app_id, _at, _revoked, _rows = found
     # A first-party app's entry never needs a receipt, so one naming it (or the import door) covers older rows.
-    if app_id == IMPORT_APP or _first_party(Unit(table, source_id, app_id)):
+    if app_id == IMPORT_APP or _first_party(conn, owner_id, Unit(table, source_id, app_id)):
         entry = Entry(item_type="older", kind=TABLE_KINDS[table], units=[Unit(table, source_id, app_id)], items=0,
                       statement="", preview_digest=None)
     else:

@@ -73,8 +73,10 @@ def _summary(plan: dict) -> str:
     if plan.get("target"):
         text += f"Target Topos: {plan['target']['topos_id']}.\n"
     if sample:
+        checked = sample["records_checked"]
+        record_label = "record" if checked == 1 else "records"
         text += (f"Import {_plain(sample['file_name'])} ({sample['bytes']} bytes): "
-                 f"{sample['records_checked']} records, every one checked.\n")
+                 f"{checked} {record_label} checked.\n")
         if lane in {"conversations", "ai_messages"}:
             text += (f"These records are stored as {lane} written by you: Topos reads them as your own words, "
                      f"extracts facts from them, and shares that lane as your existing grants allow.\n")
@@ -153,8 +155,8 @@ def add_command(definition: Path, sample: Path | None, check: bool, open_termina
               f"Run this in your own terminal and review the source:\n{command}")
         raise click.exceptions.Exit(2)
     # Use the in-memory payload shown here. Neither the definition nor sample is reread after approval.
-    click.echo(_summary(plan), err=True)
     click.echo("Definition:\n" + json.dumps(plan["source_definition_json"], indent=2, ensure_ascii=True), err=True)
+    click.echo("\n" + _summary(plan), err=True)
     if not click.confirm("Add this private source" + (" and import this sample" if sample else "") + "?",
                          default=False, err=True):
         _emit({"status": "cancelled", "installed": False}, as_json, "Nothing changed.")

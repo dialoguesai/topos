@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 ENV_DEVICE = "TOPOS_ML_DEVICE"
 ENV_THREADS = "TOPOS_ML_THREADS"
+ENV_AT_START = "TOPOS_TORCH_AT_START"
 
 #: Torch's default intra-op pool is one thread per core — twenty-six on this machine.
 #: Every one of them can need the GIL to refcount a Python-owned tensor, and each is
@@ -52,6 +53,29 @@ ENV_THREADS = "TOPOS_ML_THREADS"
 DEFAULT_THREADS = 2
 
 _configured = False
+
+
+def at_start() -> bool:
+    """Whether app startup calls :func:`configure`, which imports torch (about a second on the event loop and
+    200 MB, measured 1 Dec 2026), or leaves that to the first model this process loads.
+
+    ``TOPOS_TORCH_AT_START`` says which. Unset, it is on, as it always was, except on a node that sleeps when
+    idle (``TOPOS_IDLE_SLEEP_SECONDS`` above 0): that node is started many times a day, often to answer one request
+    that needs no model, and paid for torch on every one of them. Either way the bound is in place before any model
+    runs: every loader goes through ``ModelCache.acquire``, which calls :func:`configure` before it loads
+    (``tests/engine/test_torch_bound_before_every_load.py`` holds every loader to that).
+    """
+    raw = os.environ.get(ENV_AT_START, "").strip().lower()
+    if raw in {"1", "true", "on", "yes"}:
+        return True
+    if raw in {"0", "false", "off", "no"}:
+        return False
+    try:
+        from topos import idle_sleep
+
+        return idle_sleep.seconds() <= 0
+    except Exception:  # noqa: BLE001 -- unreadable: as it always was
+        return True
 
 
 def _settings_device() -> str:

@@ -314,6 +314,8 @@ CENSUS: Tuple[RouteRule, ...] = (
     _d("POST", "/v1/sharing/message-search/rebuild", "permissions_v2_message_search_rebuild"),
     _d("POST", "/v1/sharing/source-installs/deactivate", "sharing: deactivates a source install"),
     # shell.py / upgrades.py
+    _d("POST", "/v1/shell/system-sleep", "takes the node off the control plane until the machine wakes"),
+    _o("POST", "/v1/shell/system-wake", "reconnects to the control plane now; changes nothing stored"),
     _d("POST", "/v1/shell/update", "installs a new node version"),
     _o("POST", "/v1/shell/update/check", "a read"),
     _d("POST", "/v1/upgrade/consent", "consents to an upgrade step (migrations)"),

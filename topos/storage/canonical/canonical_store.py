@@ -353,6 +353,29 @@ class SQLiteCanonicalStore(CanonicalStore):
             cached = self._event_time_column = has_column(self._conn, "conversation_messages", "event_time_json")
         return cached
 
+    def _heal_speaker(self, existing, record: Dict[str, Any]) -> None:
+        """A transcript re-send may correct who said a line. Skips; never raises.
+
+        A transcript app renames its speakers after the first send ("Voice 2" becomes
+        a name) and says again which lines are the owner's; the message id stays the
+        same. Only a record whose sender is a speaker name (``sender_is_name``) heals,
+        and only where a body heal would (:meth:`_may_heal`). The writer gate has
+        already run: a non-owner never gets here over an owner's row, and its own
+        ``is_from_self`` was never vouched for, so it can only stay or become 0.
+        """
+        if record.get("sender_is_name") is not True:
+            return
+        sender = str(record.get("sender_id") or "").strip()
+        is_self = 1 if record.get("is_from_self") is True else 0
+        if (not sender or sender == (existing[4] or "")) and is_self == int(existing[5] or 0):
+            return
+        if not self._may_heal(existing, record):
+            return
+        self._conn.execute(
+            "UPDATE conversation_messages SET sender_id=?, is_from_self=? WHERE message_id=?",
+            (sender or existing[4], is_self, existing[0]),
+        )
+
     def _may_heal(self, existing, record: Dict[str, Any]) -> bool:
         """Whether a re-ingest may replace a stored message body. Skips; never raises.
 
@@ -708,7 +731,8 @@ class SQLiteCanonicalStore(CanonicalStore):
         if refusal is not None:
             return refusal
         existing = self._conn.execute(
-            "SELECT message_id, content, dataset_id, source_id FROM conversation_messages WHERE message_id=?",
+            "SELECT message_id, content, dataset_id, source_id, sender_id, is_from_self FROM conversation_messages"
+            " WHERE message_id=?",
             (message_id,),
         ).fetchone()
         dataset_id = record.get("dataset_id") or ""
@@ -779,6 +803,7 @@ class SQLiteCanonicalStore(CanonicalStore):
             # could not reach the 3,722 rows (49% of the corpus) already
             # holding archive bytes: re-syncing read them correctly and then
             # discarded the result at the write.
+            self._heal_speaker(existing, record)
             incoming = record.get("content")
             if incoming and str(incoming) != (existing[1] or "") and self._may_heal(existing, record):
                 self._conn.execute(

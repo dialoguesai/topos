@@ -41,7 +41,7 @@ class FakeConnect:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    def __call__(self, url, additional_headers=None, ssl=None):
+    def __call__(self, url, additional_headers=None, ssl=None, **kwargs):
         _ = (url, ssl)
         self.last_headers = additional_headers
         return self
@@ -54,7 +54,7 @@ async def test_sync_client_connects_and_reports_status(monkeypatch):
     monkeypatch.setattr(sync_client_module, "connect", connect)
 
     client = SyncClient(
-        sync_url="ws://example/ws/sync",
+        sync_url="ws://127.0.0.1/ws/sync",
         api_key="test-key",
         user_id="user-1",
         dataset_id="dataset-1",
@@ -92,7 +92,7 @@ async def test_sync_client_retries_cursor_send(monkeypatch):
     monkeypatch.setattr(sync_client_module, "connect", connect)
 
     client = SyncClient(
-        sync_url="ws://example/ws/sync",
+        sync_url="ws://127.0.0.1/ws/sync",
         api_key="test-key",
         user_id="user-1",
         dataset_id="dataset-1",
