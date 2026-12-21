@@ -19,6 +19,14 @@ from topos.cli.setup_models_cmd import STARTER_TAG, setup_models_command
 from topos.engine import ollama_setup_guidance as guidance_mod
 
 
+@pytest.fixture(autouse=True)
+def isolated_node_config(monkeypatch, tmp_path):
+    # Model setup loads the owner's saved endpoint before probing. Test the
+    # endpoint supplied by the fixture on machines that already run TOPOS too.
+    monkeypatch.setattr("topos.cli.commands.USER_ENV_PATH", tmp_path / "node.env")
+    monkeypatch.setattr("topos.cli.commands.LEGACY_ENV_PATH", tmp_path / "legacy.env")
+
+
 class _Adapter:
     def __init__(self, reachable: bool, models: list):
         self._reachable = reachable
@@ -263,3 +271,110 @@ def test_the_pull_goes_to_the_host_we_probed_not_the_local_binary():
     assert any("pull_model" in name for name in called), (
         f"the CLI is not pulling through the adapter: {called}"
     )
+
+
+@pytest.fixture
+def mac_installer(monkeypatch):
+    """Keep every installer, startup, reachability and transfer outside the host."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from topos.engine import ollama_install, ollama_runtime
+    from topos.cli import setup_models_cmd
+
+    state = SimpleNamespace(
+        app=Mock(return_value=False), cli=Mock(return_value=False),
+        install=Mock(return_value=(0, "installed")), start=Mock(return_value=True),
+    )
+    monkeypatch.setattr("platform.mac_ver", lambda: ("14.0", (), "arm64"))
+    monkeypatch.setattr(ollama_install, "default_run_install", state.install)
+    monkeypatch.setattr(ollama_install, "default_app_present", state.app)
+    monkeypatch.setattr(ollama_runtime, "default_cli_present", state.cli)
+    monkeypatch.setattr(ollama_runtime, "ensure_running", state.start)
+    monkeypatch.setattr(setup_models_cmd, "_ollama_base_url", lambda: "http://localhost:11434")
+    return state
+
+
+def test_fresh_mac_installs_starts_then_pulls(mac_installer):
+    result, pull = _run(["--install-ollama", "--yes"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 0, result.output
+    mac_installer.install.assert_called_once()
+    mac_installer.start.assert_called_once_with(base_url="http://localhost:11434")
+    pull.assert_called_once_with(STARTER_TAG)
+
+
+def test_stopped_mac_app_is_started_without_reinstall(mac_installer):
+    mac_installer.app.return_value = True
+    result, pull = _run(["--install-ollama"], platform="macos-arm64", reachable=False, models=["mistral:7b"])
+    assert result.exit_code == 0, result.output
+    mac_installer.install.assert_not_called()
+    mac_installer.start.assert_called_once()
+    pull.assert_not_called()
+
+
+def test_failed_install_has_manual_recovery(mac_installer):
+    mac_installer.install.return_value = (1, "download interrupted")
+    result, pull = _run(["--install-ollama"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 1
+    assert "download interrupted" in result.output
+    assert "brew install --cask ollama" in result.output
+    mac_installer.start.assert_not_called()
+    pull.assert_not_called()
+
+
+def test_install_without_a_reachable_daemon_does_not_pull(mac_installer):
+    mac_installer.start.return_value = False
+    result, pull = _run(["--install-ollama", "--yes"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 1
+    assert "start Ollama" in result.output
+    pull.assert_not_called()
+
+
+def test_fresh_mac_app_timeout_recovers_with_installed_cli(mac_installer):
+    mac_installer.app.side_effect = [False, True]
+    mac_installer.cli.side_effect = [False, True]
+    mac_installer.start.side_effect = [False, True]
+    result, pull = _run(["--install-ollama", "--yes"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 0, result.output
+    mac_installer.install.assert_called_once()
+    assert mac_installer.start.call_args_list[1].kwargs["app_present"]() is False
+    pull.assert_called_once_with(STARTER_TAG)
+
+
+@pytest.mark.parametrize("url", ["https://remote.example:11434", "http://localhost:25000"])
+def test_custom_endpoint_does_not_install_locally(mac_installer, monkeypatch, url):
+    monkeypatch.setattr("topos.cli.setup_models_cmd._ollama_base_url", lambda: url)
+    result, pull = _run(["--install-ollama", "--yes"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 1
+    assert "configured Ollama endpoint" in result.output
+    mac_installer.install.assert_not_called()
+    mac_installer.start.assert_not_called()
+    pull.assert_not_called()
+
+
+@pytest.mark.parametrize("args,platform", [(["--yes"], "macos-arm64"), (["--install-ollama"], "linux"),
+                                           (["--install-ollama"], "windows")])
+def test_install_needs_its_own_flag_and_supported_platform(mac_installer, args, platform):
+    result, pull = _run(args, platform=platform, reachable=False, models=[])
+    assert result.exit_code == 1
+    mac_installer.install.assert_not_called()
+    mac_installer.start.assert_not_called()
+    pull.assert_not_called()
+
+
+def test_old_mac_explains_the_install_requirement(mac_installer, monkeypatch):
+    monkeypatch.setattr("platform.mac_ver", lambda: ("13.6", (), "arm64"))
+    result, pull = _run(["--install-ollama"], platform="macos-arm64", reachable=False, models=[])
+    assert result.exit_code == 1
+    assert "macOS 14" in result.output
+    mac_installer.install.assert_not_called()
+    pull.assert_not_called()
+
+
+def test_partially_installed_app_can_start_without_forcing_model_pull(mac_installer):
+    mac_installer.app.side_effect = [False, True]
+    mac_installer.install.return_value = (1, "symlink failed")
+    result, pull = _run(["--install-ollama"], platform="macos-arm64", reachable=False, models=[], input_text="n\n")
+    assert result.exit_code == 0, result.output
+    mac_installer.start.assert_called_once()
+    assert "2.0 GB" in result.output
+    pull.assert_not_called()
