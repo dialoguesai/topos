@@ -301,7 +301,13 @@ def shape_transcript_session(payload: Dict[str, Any]) -> Dict[str, Any]:
                 if name:
                     participants.append({"name": name})
 
-    items = stitch_caption_items(_items_from_payload(src))
+    items = _items_from_payload(src)
+    # Microphone clients send completed utterances with their own IDs and offsets.
+    # Stitching adjacent ASR captions would discard those boundaries and timestamps.
+    if origin_kind == "microphone" and all(item.get("timestamp_basis") == "recognition_completed" for item in items):
+        items = [item for item in items if _item_text(item)]
+    else:
+        items = stitch_caption_items(items)
     if transcript_id:
         seen_ids: set[str] = set()
         for item in items:
