@@ -383,7 +383,9 @@ def test_app_names_are_confined_to_the_closed_owner_mobile_bridge():
     # modules implement that owner's CP-relay transport and its original reader;
     # they do not participate in app enrollment, grants, or the agent socket.
     # Keep this exact set, not a directory exemption, so new special cases fail.
-    assert set(hits) == {"core/handlers/moments.py", "query/moments_originals.py"}
+    # pipeline/job_runner.py names the retired reflection_sweep job kind only so
+    # startup can close leftover queued rows of it; it grants nothing to any app.
+    assert set(hits) == {"core/handlers/moments.py", "query/moments_originals.py", "pipeline/job_runner.py"}
     from topos.core.handlers import OWNER_ONLY_MESSAGE_TYPES, owner_door_open_types
     assert "moments_request" in OWNER_ONLY_MESSAGE_TYPES
     assert "moments_request" not in owner_door_open_types()
