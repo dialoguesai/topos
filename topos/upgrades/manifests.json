@@ -1727,14 +1727,21 @@
       "notes": []
     },
     {
-      "version": "unreleased",
-      "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
+      "version": "1.5.78",
+      "summary": "Keep where a recorded conversation took place, owner-only; audit claim trust and corrections; keep completed microphone segments; keep install extras on update; install Ollama from Terminal setup on a Mac; preview the diagnostics report; close leftover reflection sweep jobs; let local Ollama routines use unspent admission time.",
       "steps": [],
       "notes": [
         "Claim audit improvements apply to future events. No historical reconstruction or schema migration.",
         "Preserve completed microphone segments on new ingestion. Existing canonical transcripts are left intact and no reprocessing is scheduled.",
-        "Migration 94 (conversations_coordinates_v1) adds four nullable place columns to conversations. Existing rows keep no place; nothing is reprocessed. A transcript source fills them on new ingest."
+        "Migration 94 (conversations_coordinates_v1) adds four nullable place columns to conversations. Existing rows keep no place; nothing is reprocessed. A transcript source fills them on new ingest.",
+        "On start, a reflection_sweep job left queued from before 1.5.39 is marked done with a retired reason. Nothing is run, finished rows are left alone, and no table changes."
       ]
+    },
+    {
+      "version": "unreleased",
+      "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
+      "steps": [],
+      "notes": []
     }
   ]
 }
