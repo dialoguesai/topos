@@ -1,0 +1,183 @@
+{
+  "schema": "native-place-acceptance-1",
+  "recorded_at": "2026-12-19T19:57:27.506459+00:00",
+  "node_release": "1.5.75",
+  "verified_prior_and_restored_release_module_sha256": "4d9eb6da4b03b456a73107b3cf9fc4e325bdc70bc2cdc16b3c32c8eeea42462a",
+  "candidate_commits": [
+    "582dbbd",
+    "546a9e4"
+  ],
+  "source_provenance": {
+    "same_topos_id_verified": true,
+    "matched_fact_and_source_rows": 1,
+    "paired": true,
+    "mode": "account",
+    "same_record_and_source_ids": true,
+    "derived_venue_matches_saved_message": true,
+    "topos_id_sha256": "8fe43706a0d01a336f5f412f8ea3ec17c6b516b0e2d1cf90c60a1cf594eee6c2",
+    "source_and_record_sha256": "c436772e776e3cd47d647b4e6a1ab031644c3b877223d571e74561b8549727db"
+  },
+  "cases": {
+    "published_places": {
+      "request": {
+        "scope_id": "places:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "is_error": false,
+      "turn_outcome": "live_query",
+      "elapsed_s": 38.113,
+      "discovered_ceiling": "summary",
+      "public_result": {
+        "scope_id": "places:read",
+        "answer": "Juniper Observatory",
+        "answer_type": "yes_no",
+        "confidence": 1.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only",
+        "principal_cls": "owner_agent"
+      }
+    },
+    "first_candidate_places": {
+      "request": {
+        "scope_id": "places:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "is_error": false,
+      "turn_outcome": "live_query",
+      "elapsed_s": 6.091,
+      "discovered_ceiling": "summary",
+      "public_result": {
+        "scope_id": "places:read",
+        "answer": "Juniper Observatory",
+        "answer_type": "location",
+        "confidence": 1.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only",
+        "principal_cls": "owner_agent"
+      }
+    },
+    "final_candidate_conversation": {
+      "request": {
+        "scope_id": "ai_conversations:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "is_error": false,
+      "turn_outcome": "live_query",
+      "elapsed_s": 2.314,
+      "discovered_ceiling": "inference",
+      "public_result": {
+        "scope_id": "ai_conversations:read",
+        "answer": "unknown",
+        "answer_type": "location",
+        "confidence": 0.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only",
+        "principal_cls": "owner_agent"
+      }
+    },
+    "final_candidate_places": {
+      "request": {
+        "scope_id": "places:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "is_error": false,
+      "turn_outcome": "live_query",
+      "elapsed_s": 22.934,
+      "discovered_ceiling": "summary",
+      "public_result": {
+        "scope_id": "places:read",
+        "answer": "Juniper Observatory",
+        "answer_type": "location",
+        "confidence": 1.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only",
+        "principal_cls": "owner_agent"
+      }
+    },
+    "published_1.5.74_conversation": {
+      "request": {
+        "scope_id": "ai_conversations:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "isError": false,
+      "turn_outcome": "live_query",
+      "public_result": {
+        "answer_type": "yes_no",
+        "answer": "2026-12-18T02:00:00+00:00",
+        "confidence": 1.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only"
+      }
+    },
+    "first_candidate_conversation": {
+      "request": {
+        "scope_id": "ai_conversations:read",
+        "intent": "Where does the rehearsal start?",
+        "access_mode": "inference"
+      },
+      "isError": false,
+      "turn_outcome": "live_query",
+      "public_result": {
+        "answer_type": "location",
+        "answer": "unknown",
+        "confidence": 0.0,
+        "access_mode": "inference",
+        "packet_resolution": "scores_only",
+        "principal_cls": "owner_agent"
+      }
+    }
+  },
+  "separate_approved_read_and_local_model": {
+    "source_scope": "ai_conversations:read",
+    "record_text": "The rehearsal starts at Juniper Observatory.",
+    "question": "Where does the rehearsal start?",
+    "model": "llama3.2:latest",
+    "done": true,
+    "eval_count": 9,
+    "response": "The rehearsal starts at Juniper Observatory."
+  },
+  "recorded_usage_for_published_places_query": {
+    "event_at": "2026-12-19T19:22:12.528358+00:00",
+    "provider": "ollama",
+    "model": "llama3.2:latest",
+    "source": "user_request",
+    "subtype": "query_inference"
+  },
+  "server_artifacts": [
+    {
+      "created_at": "2026-12-19 19:22:12",
+      "duration_ms": 35042,
+      "scope_id": "places:read",
+      "answer_type": "yes_no",
+      "confidence": 1.0
+    },
+    {
+      "created_at": "2026-12-19 19:23:11",
+      "duration_ms": 4105,
+      "scope_id": "places:read",
+      "answer_type": "location",
+      "confidence": 1.0
+    },
+    {
+      "created_at": "2026-12-19 19:55:32",
+      "duration_ms": 1421,
+      "scope_id": "ai_conversations:read",
+      "answer_type": "location",
+      "confidence": 0.0
+    },
+    {
+      "created_at": "2026-12-19 19:55:55",
+      "duration_ms": 22253,
+      "scope_id": "places:read",
+      "answer_type": "location",
+      "confidence": 1.0
+    }
+  ],
+  "startup": "First 546a9e4 calls returned a tool error before the service was ready. Both were retried after the node reported running.",
+  "limits": "Synthetic data on one disposable Mac. Different warmup conditions preclude comparing individual request speeds. A usage-ledger row in the same second supports the published Places provider attribution; the native public response does not include the provider."
+}

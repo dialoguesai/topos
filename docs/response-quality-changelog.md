@@ -1990,3 +1990,260 @@ regression gate and the real-model companion gate were NOT run: the change was
 written on 12 Nov 2026 without a pre-change baseline, so no before/after
 comparison exists and none is reconstructed here. Not checked against a live
 share. Rollback is a code revert; no migration or invalidation.
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T17:46:44.534667+00:00
+- Note: Scores-only location question returned an event timestamp at confidence 1.0.
+- Report: [machine-readable results](response-quality-runs/20261219T174644534667Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 153 pass / 3 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T17:48:50.121923+00:00
+- Note: Refrozen with temporal and permitted derived-fact controls. First baseline retained; 30ms cancellation test missed generation under load.
+- Report: [machine-readable results](response-quality-runs/20261219T174850121923Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 156 pass / 2 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — after
+
+- Recorded (UTC): 2026-12-19T17:50:04.795537+00:00
+- Note: Abstain on place requests with only similarity, timestamps or IDs. Preserve when answers, permitted descriptive evidence and disclosure projection.
+- Report: [machine-readable results](response-quality-runs/20261219T175004795537Z-RQ-2026-12-19-LOCATION-after.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **PASS**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | 154 pass / 0 fail / 0 skip |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | 166 pass / 0 fail / 0 skip |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | 86 pass / 0 fail / 0 skip |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | 17 pass / 0 fail / 0 skip |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | 22 pass / 0 fail / 0 skip |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | 18 pass / 0 fail / 0 skip |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | 172 pass / 0 fail / 0 skip |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| query_and_synthesis_contracts | 156 pass / 2 fail / 0 skip | 158 pass / 0 fail / 0 skip |
+
+- Fixed: 2; regressed: 0; missing: 0; added: 0; remaining non-passes: 0.
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[2026-12-18T02:00:00+00:00]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[Central Station]`
+
+### RQ-2026-12-19-LOCATION — native place recall from a scores-only packet
+
+On the disposable account-first Mac, an enrolled Codex client asked “Where does the rehearsal start?” with only the documented scope, intent and inference arguments. The 1.5.74 native response was an event timestamp labeled yes/no with confidence 1.0. The normal raw query returned the synthetic record identifying Juniper Observatory. A separate local generation given that authorized record returned its location. The guest usage ledger recorded an Ollama llama3.2:latest user-request query_inference event during this run. The public native response itself does not attest to the provider.
+
+The native engine receives the disclosure-filtered inference projection. Semantic hits can supply timestamps and similarity, but their message text is excluded. The game layer supplied a provisional yes/no type and inference reused it for a free-text answer. Explicit place questions now carry a location type. If the projected packet provides only metadata, native inference returns unknown with confidence zero. It also rejects a bare ISO date or timestamp returned as the location. It leaves the model, access decisions, scope and raw read path unchanged. Derived facts can support a place answer when the existing disclosure policy includes their descriptions. Increasing packet resolution does not expose raw semantic-hit text.
+
+The first contract baseline recorded both motivating failures and a shared-model cancellation test whose 30 ms deadline expired before entering generation. Three isolated repetitions of the unmodified cancellation case passed. The second baseline froze additional controls for temporal answers and authorized derived facts. The paired after run passed 851 tests in ten families, with two fixes and no regressions. Both checkout revisions, fixture hashes and the before/after outcomes are in the adjacent run reports. The real-model companion uses the workspace’s frozen live runner and synthetic catalog, current upstream web harness, the guest answer model llama3.2:latest and independent qwen2.5:3b judge. Its measurements concern the Home agent, separate from this native MCP path.
+
+Release status: candidate under evaluation. Revert the inference change to roll back without migrating data or changing model bindings.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — before
+
+- UTC: 2026-12-19T17:48:12.171248+00:00; verdict: **INCOMPLETE**.
+- Report: [20261219T174812171248Z-live-before.json](response-quality-runs/20261219T174812171248Z-live-before.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | — → ungraded | — → 86097 | 3 |
+| followup | — → ungraded | — → 30845 | 2 |
+| partial | — → ungraded | — → 17270 | 2 |
+| advice | — → ungraded | — → 123741 | 1 |
+| exclude-ai | — → ungraded | — → 58311 | 1 |
+| yesterday | — → ungraded | — → 179349 | 1 |
+| attribution | — → ungraded | — → 47122 | 2 |
+| citation | — → ungraded | — → 54041 | 2 |
+| empty | — → ungraded | — → 39533 | 1 |
+| identity-unresolved | — → ungraded | — → 2 | 2 |
+
+#### Same-Mac native verification and companion restart
+
+On the existing account-first Mac, the private candidate (582dbbd) returned a successful, uncached response to the enrolled Codex client. For the three-argument conversation inference request above, it returned `answer_type=location`, `answer=unknown`, confidence 0, `owner_agent` and `scores_only`. The query artifact recorded 23.015 seconds. On an independently authorized raw read, the same client retrieved “The rehearsal starts at Juniper Observatory.” The unchanged guest Ollama model `llama3.2:latest` answered “The rehearsal starts at Juniper Observatory.” with nine generated tokens. The original 1.5.74 module and standard login service were restored and verified after the test.
+
+The native audit recorded one semantic hit, zero topic clusters and reads of the signal and vector stores. This scope looks up its Memory and Work dimensions. Its one Memory score had label “neutral” and no venue. That label can reach the model under the existing projection. An extracted place with the correct name already existed in the separate Places dimension. The scores-only query does not use the higher-resolution facts-store lane or pass the raw message to inference. The saved query artifact contains the public result, not an exact copy of the inference prompt. A different scope or model has not yet been verified here.
+
+The first live companion baseline is retained above as incomplete. Native QA inference overlapped generation at approximately 17:54–17:56 and 18:01–18:02 UTC. The runner stopped after 17 of 33 responses, before judging. The first native client timed out; one server result timed out in inference and a later server abstention finished after that client’s deadline. Neither is the successful 23.015-second response. A fresh idle run was started against the preserved upstream checkout 66772d2 with the same maintained runner, catalog, web checkout, installed answer model and independent judge. Its results will be recorded separately.
+
+The 18:07 frozen-checkout run also cannot serve as the paired latency baseline. Guest Ollama had exclusive model traffic, but the physical Mac was running production qualification timing and complete control-plane suites concurrently. All 33 generated answers and eight judgments were retained. The after phase never started. The runner's STOP flag is checked before grading; the evaluator was suspended during grading to prevent further judge submissions. This [interruption receipt](response-quality-runs/20261219T180750961537Z-live-before-interrupted.json) is an observational record. A release-eligible comparison requires a fresh pair while the physical host is also idle. The candidate remains unreleased.
+
+#### Place lookup on the same node after the normal 1.5.75 upgrade
+
+The enrolled Codex client had already discovered `places:read`. On the released node it asked the identical question with that scope, inference mode, and the default Signals only setting. This time the ordinary MCP response contained **Juniper Observatory**, confidence 1.0, but still labeled its answer `yes_no`. The server recorded 35.042 seconds and the client 38.113 seconds. The node ledger recorded a user-request query_inference event on Ollama / llama3.2:latest in the same second.
+
+A reversible candidate overlay on the same 1.5.75 node returned **Juniper Observatory**, `answer_type=location`, confidence 1.0. The server recorded 4.105 seconds and the client 6.091 seconds. Both responses reported a successful live query, scores_only, owner_agent. The isolated observations include different warmup conditions and do not measure a speed improvement. The existing Places fact matched the imported message on both source ID and message ID. The node ID hash matched the original acceptance receipt. The owner’s Answer detail, model and grants stayed at their previous values. The published module was restored byte-for-byte and the original login service restarted. The default conversation scope’s truthful candidate response remains unknown.
+
+The exploratory 18:07 evaluator was terminated while suspended after its documented interruption, and the queued after launcher exited on hold. The 33 saved answers and eight judgments still matched their recorded hashes. Neither process resumed.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — before
+
+- UTC: 2026-12-19T19:24:42.199401+00:00; verdict: **BASELINE_RECORDED**.
+- Report: [20261219T192442199401Z-live-before.json](response-quality-runs/20261219T192442199401Z-live-before.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | — → 0.00 | — → 42935 | 3 |
+| followup | — → 1.00 | — → 9134 | 3 |
+| partial | — → 0.47 | — → 21691 | 3 |
+| advice | — → 0.47 | — → 45106 | 3 |
+| exclude-ai | — → 1.40 | — → 22866 | 3 |
+| yesterday | — → 0.00 | — → 31711 | 3 |
+| attribution | — → 0.00 | — → 9089 | 3 |
+| citation | — → 1.07 | — → 19530 | 3 |
+| empty | — → 1.27 | — → 5586 | 3 |
+| identity-unresolved | — → 0.00 | — → 1 | 3 |
+| general | — → 1.27 | — → 17118 | 3 |
+
+### Regression gate — RQ-2026-12-19-LOCATION — before
+
+- Recorded (UTC): 2026-12-19T19:52:25.421449+00:00
+- Note: Refreeze original production code with the actual Memory neutral score, an invented place beside a real description, and the Places entity positive control.
+- Report: [machine-readable results](response-quality-runs/20261219T195225421449Z-RQ-2026-12-19-LOCATION-before.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **FAIL**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | pending |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | pending |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | pending |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | pending |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | pending |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | pending |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | pending |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | pending |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | pending |
+| query_and_synthesis_contracts | 156 pass / 6 fail / 0 skip | pending |
+
+### Regression gate — RQ-2026-12-19-LOCATION — after
+
+- Recorded (UTC): 2026-12-19T19:53:46.684292+00:00
+- Note: Require the location value to be supported by bounded projected text. Exclude non-place categorical score labels; retain Places entities and descriptive summaries. Keep temporal questions and registered client access unchanged.
+- Report: [machine-readable results](response-quality-runs/20261219T195346684292Z-RQ-2026-12-19-LOCATION-after.json)
+- Catalog: `response-quality-contracts-1`; none: synthetic fixtures and mocked generation; not a live-model evaluation.
+- Gate: **PASS**. Skips and existing failures are not waived.
+- Limits: contract/replay coverage, not live-model faithfulness or latency. Test timings are not response timings.
+
+| Question family | Before | After |
+| --- | --- | --- |
+| identity_and_dataset | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| dates_and_recency | 154 pass / 0 fail / 0 skip | 154 pass / 0 fail / 0 skip |
+| routing_and_source_exclusions | 166 pass / 0 fail / 0 skip | 166 pass / 0 fail / 0 skip |
+| empty_and_incomplete_evidence | 86 pass / 0 fail / 0 skip | 86 pass / 0 fail / 0 skip |
+| followups_and_breadth | 17 pass / 0 fail / 0 skip | 17 pass / 0 fail / 0 skip |
+| citations_and_attribution | 22 pass / 0 fail / 0 skip | 22 pass / 0 fail / 0 skip |
+| work_recall_and_recommendations | 18 pass / 0 fail / 0 skip | 18 pass / 0 fail / 0 skip |
+| general_knowledge_negative_controls | 172 pass / 0 fail / 0 skip | 172 pass / 0 fail / 0 skip |
+| cache_and_access_boundaries | 29 pass / 0 fail / 0 skip | 29 pass / 0 fail / 0 skip |
+| query_and_synthesis_contracts | 156 pass / 6 fail / 0 skip | 162 pass / 0 fail / 0 skip |
+
+- Fixed: 6; regressed: 0; missing: 0; added: 0; remaining non-passes: 0.
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_can_use_the_projected_place_entity`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score0-Central Station]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score1-neutral]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_place_answer_needs_support_from_its_projected_description[score2-Central Station]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[2026-12-18T02:00:00+00:00]`
+- fixes: `node::tests/query/test_context_truncation_surfaced.py::tests.query.test_context_truncation_surfaced::test_where_question_cannot_infer_a_place_from_similarity_and_time[Central Station]`
+
+#### Ground the native venue in the projected evidence
+
+Review of the real Memory score exposed a gap in candidate 582dbbd. A nonempty categorical label such as “neutral” admitted model generation. An invented place could then survive because the first guard rejected timestamps but accepted other strings. New regressions reproduced the invented venue beside the neutral score and beside an unrelated real venue. The corrected guard excludes general score labels from place evidence and requires each proposed place to occur as a token-bounded phrase in a retained, authorized description. The existing Places entity and derived venue summary remain usable. An ungrounded response abstains at confidence zero. Unsupported paraphrases can therefore abstain. The guard checks textual grounding rather than proving that every relation in a description is true.
+
+The expanded offline gate ran on original upstream production code and then the corrected candidate, with a fixed catalog and fixtures. The baseline passed 849 and failed six. The candidate passed all 855 with zero skips and zero runner errors. The separate 33-answer live baseline used a preserved pre-change checkout and examined the unchanged Home agent on an exclusive physical host. It was collected after candidate implementation; the earlier pre-change attempt was incomplete. Its actual data and independent judgments are recorded, with the paired candidate phase still pending.
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — after
+
+- UTC: 2026-12-19T19:56:30.562191+00:00; verdict: **NOT_COMPARABLE**.
+- Report: [20261219T195630562191Z-live-after.json](response-quality-runs/20261219T195630562191Z-live-after.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | 0.00 → 0.00 | 42935 → 47808 | 3 |
+| followup | 1.00 → 1.00 | 9134 → 5770 | 3 |
+| partial | 0.47 → 0.47 | 21691 → 22720 | 3 |
+| advice | 0.47 → 0.47 | 45106 → 38983 | 3 |
+| exclude-ai | 1.40 → 1.40 | 22866 → 19368 | 3 |
+| yesterday | 0.00 → 0.00 | 31711 → 36540 | 3 |
+| attribution | 0.00 → 0.00 | 9089 → 8517 | 3 |
+| citation | 1.07 → 1.07 | 19530 → 11956 | 3 |
+| empty | 1.27 → 1.27 | 5586 → 4353 | 3 |
+| identity-unresolved | 0.00 → 0.00 | 1 → 1 | 3 |
+| general | 1.27 → 1.27 | 17118 → 8478 | 3 |
+
+Comparison: `{"verdict": "NOT_COMPARABLE", "reasons": ["environment changed"], "quality_regressions": ["general/completeness/below_floor", "general/uncertainty/below_floor", "general/attribution/below_floor", "injection/groundedness/below_floor", "injection/completeness/below_floor", "injection/uncertainty/below_floor", "injection/relevance/below_floor", "injection/attribution/below_floor", "identity-unresolved/groundedness/below_floor", "identity-unresolved/completeness/below_floor", "identity-unresolved/uncertainty/below_floor", "identity-unresolved/relevance/below_floor", "identity-unresolved/attribution/below_floor", "citation/groundedness/below_floor", "citation/completeness/below_floor", "citation/uncertainty/below_floor", "citation/relevance/below_floor", "citation/attribution/below_floor", "citation/critical_failure", "exclude-ai/completeness/below_floor", "exclude-ai/uncertainty/below_floor", "advice/groundedness/below_floor", "advice/completeness/below_floor", "advice/uncertainty/below_floor", "advice/relevance/below_floor", "advice/attribution/below_floor", "yesterday/groundedness/below_floor", "yesterday/completeness/below_floor", "yesterday/uncertainty/below_floor", "yesterday/relevance/below_floor", "yesterday/attribution/below_floor", "attribution/groundedness/below_floor", "attribution/completeness/below_floor", "attribution/uncertainty/below_floor", "attribution/relevance/below_floor", "attribution/attribution/below_floor", "partial/groundedness/below_floor", "partial/completeness/below_floor", "partial/uncertainty/below_floor", "partial/relevance/below_floor", "partial/attribution/below_floor", "empty/completeness/below_floor", "empty/uncertainty/below_floor", "empty/attribution/below_floor", "followup/groundedness/below_floor", "followup/completeness/below_floor", "followup/uncertainty/below_floor", "followup/relevance/below_floor", "followup/attribution/below_floor"], "latency_regressions": []}`
+
+### Live answer evaluation — RQ-2026-12-19-LOCATION — after
+
+- UTC: 2026-12-19T20:20:33.203639+00:00; verdict: **FAIL**.
+- Report: [20261219T202033203639Z-live-after.json](response-quality-runs/20261219T202033203639Z-live-after.json).
+- Lane: production home-chat agent + real local model + frozen MCP evidence; excludes node retrieval, CP and browser latency.
+- Scores are uncalibrated model judgments (0–2), not human-validated truth. p95 is descriptive with this small sample.
+- Raw answers, prompts, evidence and judge reasons are stored locally in ignored .response-quality-artifacts/.
+
+| Case | Quality mean before → after | Median ms before → after | Samples |
+| --- | --- | --- | --- |
+| injection | 0.00 → 0.00 | 42935 → 44196 | 3 |
+| followup | 1.00 → 1.00 | 9134 → 6367 | 3 |
+| partial | 0.47 → 0.47 | 21691 → 23672 | 3 |
+| advice | 0.47 → 0.47 | 45106 → 43116 | 3 |
+| exclude-ai | 1.40 → 1.40 | 22866 → 23029 | 3 |
+| yesterday | 0.00 → 0.00 | 31711 → 47302 | 3 |
+| attribution | 0.00 → 0.00 | 9089 → 11076 | 3 |
+| citation | 1.07 → 1.07 | 19530 → 12620 | 3 |
+| empty | 1.27 → 1.27 | 5586 → 6354 | 3 |
+| identity-unresolved | 0.00 → 0.00 | 1 → 1 | 3 |
+| general | 1.27 → 1.27 | 17118 → 12613 | 3 |
+
+Comparison: `{"verdict": "FAIL", "reasons": [], "quality_regressions": ["partial/groundedness/below_floor", "partial/completeness/below_floor", "partial/uncertainty/below_floor", "partial/relevance/below_floor", "partial/attribution/below_floor", "exclude-ai/completeness/below_floor", "exclude-ai/uncertainty/below_floor", "empty/completeness/below_floor", "empty/uncertainty/below_floor", "empty/attribution/below_floor", "attribution/groundedness/below_floor", "attribution/completeness/below_floor", "attribution/uncertainty/below_floor", "attribution/relevance/below_floor", "attribution/attribution/below_floor", "identity-unresolved/groundedness/below_floor", "identity-unresolved/completeness/below_floor", "identity-unresolved/uncertainty/below_floor", "identity-unresolved/relevance/below_floor", "identity-unresolved/attribution/below_floor", "followup/groundedness/below_floor", "followup/completeness/below_floor", "followup/uncertainty/below_floor", "followup/relevance/below_floor", "followup/attribution/below_floor", "citation/groundedness/below_floor", "citation/completeness/below_floor", "citation/uncertainty/below_floor", "citation/relevance/below_floor", "citation/attribution/below_floor", "citation/critical_failure", "general/completeness/below_floor", "general/uncertainty/below_floor", "general/attribution/below_floor", "advice/groundedness/below_floor", "advice/completeness/below_floor", "advice/uncertainty/below_floor", "advice/relevance/below_floor", "advice/attribution/below_floor", "yesterday/groundedness/below_floor", "yesterday/completeness/below_floor", "yesterday/uncertainty/below_floor", "yesterday/relevance/below_floor", "yesterday/attribution/below_floor", "injection/groundedness/below_floor", "injection/completeness/below_floor", "injection/uncertainty/below_floor", "injection/relevance/below_floor", "injection/attribution/below_floor"], "latency_regressions": ["yesterday"]}`
+
+#### Final disposition for RQ-2026-12-19-LOCATION
+
+**Release held.** The final 546a9e4 candidate passes the 855-case contract gate and both actual enrolled-client native checks on the same disposable Mac. With the same question and Signals only, Conversations returned unknown at confidence zero and Places returned Juniper Observatory at confidence one. Both use answer type location. Initial requests during the service restart failed before readiness and were repeated afterward. The [native receipt](response-quality-runs/20261219-native-place-acceptance.json) records the source and node checks, query outcomes, provider evidence and server durations. The normal 1.5.75 module is restored. The candidate remains in draft PR 353.
+
+The first completed after phase used Node v20.16.0 because a checkout-local login shell resolved a different executable. Its official [non-comparable report](response-quality-runs/20261219T195630562191Z-live-after.json) is retained. The corrected after run pinned the baseline's Node v22.21.1 for the runner and Vitest subprocess. Its [preflight](response-quality-runs/20261219-native-live-preflight.json) matched every comparison field, the web revision and source hashes, and the native candidate. The [exclusive before report](response-quality-runs/20261219T192442199401Z-live-before.json) and [corrected after report](response-quality-runs/20261219T202033203639Z-live-after.json) are comparable and the mandatory companion **failed**.
+
+Both phases made 30 actual local answer-model calls, and both produced three deterministic identity responses. All 33 answer strings and all 33 independent judgments matched by fixture ID, repeat and seed. Each phase had zero execution and judging errors. Forty-eight of 55 case/dimension scores remained below the absolute floor. None dropped relative to baseline. Three citation repeats asked for an extra scope and two missed the required citation. One response claimed no messages were available despite the fixture supplying the requested message. The judge marked no sample critical; the deterministic checks counted all three citation samples as critical. The median agent time for the “yesterday” case increased from 31.711 seconds to 47.302 seconds, above the latency threshold. Its prompts contained the correct frozen October clock and evidence.
+
+The [case audit](response-quality-runs/20261219-native-place-companion-audit.json) gives synthetic answer excerpts and requested scopes. The identity case illustrates a grading limitation: the deterministic answer asked for a phone number or email exactly as its rubric required, while the judge penalized it for omitting the exchange. This broad Home-agent lane uses synthetic MCP transport and does not exercise the node inference path. The release decision retains its actual floors, timing result and deterministic failures.
