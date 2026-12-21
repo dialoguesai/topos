@@ -9,6 +9,7 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+- [O] Let the owner preview the small diagnostics report the node would share with Dialogues (three request totals since start, OS family, CPU architecture and count; no content, names, paths or keys). This build cannot send it: there is no collector or recipient, so both send actions are refused. The preview is `POST /diagnostics/dialogues/preview` on the owner socket; see `docs/DIAGNOSTICS_SHARING.md`.
 - [O] Record trust decisions, direct citations of earlier owner claims, and corrections to retained checks in the owner audit history. Measure time waiting to enter the retrieval worker separately from work inside it.
 - [O] Preserve segment IDs and recognition timestamps when completed microphone utterances arrive in a transcript. Applies to new ingest without rebuilding stored transcripts.
 
