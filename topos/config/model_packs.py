@@ -33,7 +33,7 @@ ENGINE_CONFIG_KEY_MODEL_PACKS_CACHE = "model_packs_cache"
 #: independently) and asserted against the control-plane copy in
 #: test_model_packs_cache.py. `scope` = scope routing: raw text → UMA scope set,
 #: bound to the on-device `scope-head` provider by default.
-ROLES: Tuple[str, ...] = ("primary", "reasoning", "tool", "scope")
+ROLES: Tuple[str, ...] = ("primary", "tool", "scope")
 
 #: Retired 2026-08-15: `classify` selected INGEST models (facts, conversation
 #: context, emotion/topic jobs) from inside a query-time pack. Those functions
@@ -53,6 +53,7 @@ FUNCTION_ROLES: Dict[str, str] = {
     "routine_orchestration": "tool",
     "routine_synthesis": "primary",
     "home_chat": "primary",
+    "home_chat_tool": "tool",
 }
 
 #: Ingest/enrichment subtypes: attributed to the active pack but to NO role. Their
@@ -74,7 +75,6 @@ SUBTYPE_ROLES: Dict[str, str] = {
     "signal_extraction": "tool",
     "sanitization": "tool",
     "query_inference": "primary",
-    "truth_verdict": "reasoning",
     "brief_update": "primary",
     "raw_to_summary": "primary",
 }
@@ -204,6 +204,8 @@ def active_pack_dict(conn: Optional[sqlite3.Connection]) -> Optional[Dict[str, A
         return None
     roles: Dict[str, Any] = {}
     for role, binding in pack.roles.items():
+        if role not in ROLES:
+            continue
         roles[role] = {
             "provider": binding.provider,
             "model": binding.model,
@@ -242,7 +244,8 @@ def resolve_role_binding(
     pack = cache.packs.get(cache.active)
     if pack is None:
         return None
-    return pack.roles.get(str(role or "").strip().lower())
+    key = str(role or "").strip().lower()
+    return pack.roles.get(key) if key in ROLES else None
 
 
 def resolve_role_model(conn: Optional[sqlite3.Connection], role: Any) -> Optional[Tuple[str, str]]:
@@ -449,6 +452,9 @@ def attribution_for_engine_call(
     """``(pack_id, role)`` for a node-side generation, from the cached pack."""
     pack_id = resolve_active_pack_id(conn)
     key = str(subtype or "").strip().lower()
+    # Truth verification selects its own node model independently of the pack.
+    if key == "truth_verdict":
+        return pack_id, None
     role = SUBTYPE_ROLES.get(key)
     if role is None:
         role = FUNCTION_ROLES.get(key)
@@ -474,7 +480,7 @@ def _parse_sync_payload(body: Dict[str, Any]) -> ModelPacksCache:
             continue
         roles: Dict[str, RoleBinding] = {}
         for role, binding in (row.get("roles") or {}).items():
-            if not isinstance(binding, dict):
+            if str(role).strip().lower() not in ROLES or not isinstance(binding, dict):
                 continue
             provider = str(binding.get("provider") or "").strip()
             model = str(binding.get("model") or "").strip()

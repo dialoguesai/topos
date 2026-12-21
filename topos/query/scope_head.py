@@ -149,7 +149,7 @@ def default_head_path() -> Optional[Path]:
     return None
 
 
-def fetch_published_head() -> Optional[Path]:
+def fetch_published_head(*, local_files_only: bool = False) -> Optional[Path]:
     """Download the pinned published head, or return None if it cannot be had.
 
     Returns None rather than raising: no head is the shipping default, and a node that
@@ -165,6 +165,7 @@ def fetch_published_head() -> Optional[Path]:
         path = snapshot_download(
             repo_id=repo,
             revision=revision,
+            local_files_only=local_files_only,
             # Weights + metadata only. The card and diagram are for humans reading the
             # hub page; a node has no use for them and they are pure download cost.
             allow_patterns=["head.json", "model/*"],

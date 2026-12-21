@@ -486,10 +486,8 @@ async def handle_compute_invoke(message: Dict[str, Any]) -> Optional[Dict[str, A
 def _unusable_num_ctx(payload: Dict[str, Any]) -> Optional[str]:
     """Check `num_ctx` alone, not the whole `GenerationRequest`.
 
-    Validating the envelope here would be the obvious move and the wrong one:
-    `GenerationRequest.max_tokens` caps at 4096, while the routines lane
-    deliberately asks for 8000-16000 to clear the reasoning floor. So only the
-    bound that has no other enforcement on this path is applied.
+    The relay accepts a different envelope from the HTTP API, including
+    streaming fields. Apply the context bound without parsing the HTTP body.
     """
     raw = payload.get("num_ctx")
     if raw is None:

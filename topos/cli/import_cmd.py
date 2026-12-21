@@ -141,6 +141,7 @@ def import_command(path: Optional[Path], source_id: str, list_exports: bool, sho
     from topos.uds import write_owner_confirmation
 
     confirm = {"X-Topos-Owner-Confirm": write_owner_confirmation()}
+    click.echo(f"Importing {resolved.name}. Keep this terminal open. Processing can take several minutes.", err=True)
     try:
         if source_id == CHATGPT_SOURCE:
             result = sock.request_sync("POST", UPLOAD_LOCAL_PATH,
@@ -159,7 +160,17 @@ def import_command(path: Optional[Path], source_id: str, list_exports: bool, sho
         _fail(f"Import failed: {result.get('error')}", as_json=as_json)
     doc = {"status": status or "accepted", "source_id": source_id, "file": resolved.name,
            "mode": scope.get("identity_mode"), "result": {k: v for k, v in result.items() if k != "status"}}
-    _emit(doc, as_json=as_json, lines=[
-        f"Imported {resolved.name} into {sources[source_id]} ({status or 'accepted'}).",
-        "Processing continues in the background; `topos-node status` shows the source.",
-    ])
+    lines = [f"Imported {resolved.name} into {sources[source_id]} ({status or 'accepted'})."]
+    if status == "ok":
+        count = result.get("records_processed")
+        if isinstance(count, int):
+            lines.append(f"Records processed: {count}.")
+    else:
+        lines.append("Processing continues in the background; `topos-node status` shows the source.")
+    _emit(doc, as_json=as_json, lines=lines)
+
+    if status == "ok" and any(
+        isinstance(issue, dict) and str(issue.get("error", "")).startswith("Enrichment deferred:")
+        for issue in result.get("errors") or []
+    ):
+        click.echo("Some enrichment was deferred.", err=as_json)

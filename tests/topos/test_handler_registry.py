@@ -252,6 +252,7 @@ SUPPORTED_MESSAGE_TYPES = [
     "revise_pack_fact",
     "routine_has_active_run",
     "run_pack_backfill",
+    "scope_route",
     "set_device_name",
     "signal_affinity_config",
     "signal_affinity_label",
