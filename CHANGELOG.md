@@ -9,6 +9,9 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+- [O] Record trust decisions, direct citations of earlier owner claims, and corrections to retained checks in the owner audit history. Measure time waiting to enter the retrieval worker separately from work inside it.
+- [O] Preserve segment IDs and recognition timestamps when completed microphone utterances arrive in a transcript. Applies to new ingest without rebuilding stored transcripts.
+
 ## [1.5.77] — 2026-12-20
 
 - [O] Keep the source name, sample record, and sharing details beside the Terminal confirmation for a private source.
