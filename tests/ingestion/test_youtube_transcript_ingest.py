@@ -412,3 +412,24 @@ async def test_file_ingest_writes_ambient_rows(migrated_conn, monkeypatch, tmp_p
         "SELECT COUNT(*) FROM transcript_segments WHERE actor_role!='ambient'"
     ).fetchone()[0] == 0
     assert migrated_conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 0
+
+
+def test_completed_microphone_utterances_keep_their_segments_and_offsets():
+    payload = {
+        "transcript_id": "synthetic-call",
+        "origin_kind": "microphone",
+        "items": [
+            {
+                "segment_id": "s1", "start": 0.0, "text": "First completed utterance",
+                "speaker_label": "Voice A", "timestamp_basis": "recognition_completed", "is_owner": True,
+            },
+            {
+                "segment_id": "s2", "start": 0.4, "text": "Next completed utterance",
+                "speaker_label": "Voice A", "timestamp_basis": "recognition_completed",
+            },
+        ],
+    }
+    items = shape_transcript_session(payload)["items"]
+    assert [(item["segment_id"], item["start"]) for item in items] == [("s1", 0.0), ("s2", 0.4)]
+    assert all(item["speaker_label"] == "Voice A" for item in items)
+    assert "is_owner" not in items[0]
