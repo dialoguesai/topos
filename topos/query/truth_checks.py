@@ -517,11 +517,16 @@ def repair_trust(conn: sqlite3.Connection) -> Dict[str, int]:
             conn.execute("BEGIN IMMEDIATE")
         changes = trust_repairs(conn)
         for cid, action in changes.items():
+            previous_verdict = conn.execute(
+                f"SELECT verdict FROM {CHECKS_TABLE} WHERE check_id=?", (cid,)
+            ).fetchone()[0]
             if action == "trust":
                 conn.execute(f"UPDATE {CHECKS_TABLE} SET trusted=1 WHERE check_id=?", (cid,))
             else:
                 conn.execute(f"UPDATE {CHECKS_TABLE} SET verdict='not_checkable', reason='not_checkable:synthetic_delivery', "
                              "trusted=NULL, contradicted=NULL, cited_refs_json='[]' WHERE check_id=?", (cid,))
+            truth_audit.append(conn, cid, "correction", now_utc().isoformat(),
+                               reason=action, previous_verdict=previous_verdict)
     return {k: sum(a == k for a in changes.values()) for k in ("synthetic_delivery", "trust")}
 
 

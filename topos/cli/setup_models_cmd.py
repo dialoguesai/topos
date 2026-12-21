@@ -17,9 +17,8 @@ the next pack read leads with it. Reaching for the seed route from the CLI would
 also mean holding a Keycloak user token, which a node never has — it carries an
 engine key.
 
-Installing is never done behind the owner's back: on a platform we can drive,
-the pull is offered and the size named, and `--yes` is the only way past the
-prompt. Elsewhere the command prints exactly what to run.
+On macOS, --install-ollama starts an existing local runtime or installs one.
+The model pull has its own prompt, skipped only with --yes.
 """
 
 from __future__ import annotations
@@ -95,7 +94,44 @@ def _echo_install_instructions(guidance: dict) -> None:
     click.echo("")
 
 
+def _start_or_install_on_mac(base_url: str, guidance: dict) -> None:
+    """Use the web installer's download and the runtime's bounded startup probe."""
+    import platform
+
+    from topos.engine import ollama_install, ollama_runtime
+
+    if not (ollama_install.default_app_present() or ollama_runtime.default_cli_present()):
+        major_version = platform.mac_ver()[0].split(".")[0]
+        if major_version.isdigit() and int(major_version) < 14:
+            raise click.ClickException("Ollama requires macOS 14 or later. Upgrade macOS before installing it.")
+        click.echo("  Installing Ollama with the official macOS installer…")
+        try:
+            code, detail = ollama_install.default_run_install(on_status=click.echo)
+        except OSError as exc:
+            raise click.ClickException(
+                f"Could not run the Ollama installer: {exc}. Install it from {guidance['download_url']} and retry."
+            ) from exc
+        # The installer can finish copying the app and then fail on its CLI symlink.
+        if code and not ollama_install.default_app_present():
+            click.echo(f"  Ollama installer exited {code}. {detail}")
+            _echo_install_instructions(guidance)
+            raise click.exceptions.Exit(1)
+
+    click.echo("  Starting Ollama and waiting for its local API…")
+    if ollama_runtime.ensure_running(base_url=base_url):
+        return
+    # On a fresh Mac the bundle can exist before Launch Services can start it.
+    if ollama_install.default_app_present() and ollama_runtime.default_cli_present():
+        click.echo("  Ollama.app did not become ready. Starting the installed Ollama CLI…")
+        if ollama_runtime.ensure_running(base_url=base_url, app_present=lambda: False):
+            return
+    raise click.ClickException("Could not start Ollama. Open Ollama from Applications or run "
+                               "`ollama serve` in another terminal, then run `topos-node setup-models` again.")
+
+
 @click.command("setup-models")
+@click.option("--install-ollama", is_flag=True,
+              help="Start Ollama or run its official installer on macOS (default local endpoint).")
 @click.option(
     "--yes",
     "-y",
@@ -108,7 +144,7 @@ def _echo_install_instructions(guidance: dict) -> None:
     metavar="TAG",
     help=f"Pull this tag instead of the starter ({STARTER_TAG}).",
 )
-def setup_models_command(yes: bool, model: Optional[str]) -> None:
+def setup_models_command(yes: bool, model: Optional[str], install_ollama: bool) -> None:
     """Check Ollama, install guidance, and pull a local model for this node."""
     # `main` returns at `if ctx.invoked_subcommand is not None` BEFORE it loads
     # these, so a subcommand that does not load them itself probes
@@ -135,8 +171,16 @@ def setup_models_command(yes: bool, model: Optional[str]) -> None:
         reachable = False
 
     if not reachable:
-        _echo_install_instructions(guidance)
-        sys.exit(1)
+        base_url = _ollama_base_url()
+        if base_url.lower() not in {"http://localhost:11434", "http://127.0.0.1:11434", "http://[::1]:11434"}:
+            raise click.ClickException("Check the configured Ollama endpoint (ENGINE_OLLAMA_BASE_URL) "
+                                       "and start Ollama on that host, then rerun `topos-node setup-models`.")
+        if not install_ollama or not guidance["auto_install"]:
+            _echo_install_instructions(guidance)
+            if guidance["auto_install"]:
+                click.echo("  To install or start Ollama automatically, run `topos-node setup-models --install-ollama`.")
+            sys.exit(1)
+        _start_or_install_on_mac(base_url, guidance)
 
     try:
         installed = _list_tags_or_raise(_ollama_base_url())
