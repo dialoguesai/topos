@@ -69,6 +69,16 @@ _CHANNEL_LOCAL_PUSHER = "local_pusher"
 #: The two channels on which an ``owner_app`` principal names the capture app.
 _APP_NAMING_CHANNELS = frozenset({_PRINCIPAL_CP_RELAY, _CHANNEL_LOCAL_PUSHER})
 
+#: The app a row carries when the node's own reader wrote it (``permissions_v2/source_proof.py``): this
+#: prefix and the reader's source id. Only an in-process sync lane passes it. No channel may name an app
+#: that begins with it, so neither a relay stamp nor an enrolled pusher can pose as a reader.
+NODE_READER_APP_PREFIX = "topos-node-reader:"
+
+
+def node_reader_app_id(source_id: Any) -> str:
+    """The writer app the node's own reader of ``source_id`` records on the rows it writes."""
+    return NODE_READER_APP_PREFIX + str(source_id or "").strip()
+
 
 def normalize_writer_class(value: Any) -> Optional[str]:
     text = str(value or "").strip().lower()
@@ -123,6 +133,9 @@ def writer_app_for_principal(principal: Any) -> Optional[str]:
     channel = str(getattr(principal, "channel", "") or "").strip().lower()
     app = str(getattr(principal, "client_id", "") or "").strip()
     if cls != _PRINCIPAL_OWNER_APP or channel not in _APP_NAMING_CHANNELS or not app:
+        return None
+    if app.lower().startswith(NODE_READER_APP_PREFIX):
+        # Reserved for the node's own readers; a channel that sends it names no app at all.
         return None
     return app
 

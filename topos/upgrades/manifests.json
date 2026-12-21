@@ -1596,6 +1596,137 @@
       ]
     },
     {
+      "version": "1.5.62",
+      "summary": "A node says goodbye before a planned close and can sleep when idle (off by default); a start serves first, loads no model under idle sleep, and builds each missing share index once.",
+      "steps": [],
+      "notes": [
+        "No migration and no upgrade step. New behaviour is off unless set, except three things: a start-report log line, a write-ahead-log checkpoint with a stop record at a clean stop, and the two fixes that stop a missing share index being built twice."
+      ]
+    },
+    {
+      "version": "1.5.63",
+      "summary": "Release 1.5.63.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.64",
+      "summary": "Release 1.5.64.",
+      "steps": [],
+      "notes": [
+        "Proof of origin comes with every source by default (DR-81, TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT, on). No migration and no upgrade step. Data impact: the catch-up's proof digest moves on the first start, so the node runs one full assessment pass at once instead of at night: at most 500 local-model calls per pass, continued every 5 minutes until the window is assessed, and each pass rebuilds the share indexes after it. Off restores the 1.5.63 rule and keeps the old digest."
+      ]
+    },
+    {
+      "version": "1.5.65",
+      "summary": "Release 1.5.65.",
+      "steps": [],
+      "notes": [
+        "Transcript speakers and the claim lane. No migration and no upgrade step. Data impact: transcript lines already stored keep their contacts until the app sends the recording again, which moves them to the owner or the matched address-book person. The claim lane adds a nullable `trusted` column to truth_checks on first use, starts checking installed transcript sources' owner lines within its usual window, and from the first check on shows the owner's earlier un-contradicted claims as evidence and asks for contradictions in every category. No reprocess: earlier verdicts stay as stored until a check of that row is due again.",
+        "Adds the verify-device command (#333): code only, no data change; it acts only when the owner runs it."
+      ]
+    },
+    {
+      "version": "1.5.66",
+      "summary": "Release 1.5.66.",
+      "steps": [],
+      "notes": [
+        "The claim lane judges a local model by progress instead of a fixed timeout. No migration and no upgrade step. Data impact: the lane adds a `truth_deferred` table on first use. Checks the machine could not finish are deferred instead of stored as unable, and rows earlier builds stored as timeouts are checked again past the three-attempt cap, including rows older than the 7-day window, so stored verdicts can change on their next check. Background requests to a second local model may wait up to 120 s for the first model's turn; TOPOS_LOCAL_MODEL_BATCH_S=0 turns that off."
+      ]
+    },
+    {
+      "version": "1.5.67",
+      "summary": "Release 1.5.67.",
+      "steps": [],
+      "notes": [
+        "An app can take back records it sent (`app_ingest` `retract`). No migration and no upgrade step. Data impact: when an app sends `retract`, the node deletes the named rows with full lineage (the stored row, its raw copy and what was derived from it), as the Data Explorer delete does. Only rows of the app's own source in the write's dataset, leaf rows only, and never a row the owner holds unless the app writes as the owner's own app. Nothing is deleted unless an app sends the field; older apps are unaffected."
+      ]
+    },
+    {
+      "version": "1.5.68",
+      "summary": "Release 1.5.68.",
+      "steps": [],
+      "notes": [
+        "The owner's live claim check (`verify_claim_owner`) waits for a local model by progress instead of giving up at 30 s, and a local model answers in fewer tokens. No migration and no upgrade step. Data impact: none on stored rows. The door now accepts `deadline_s` up to 1800 s; a hosted model is still held to 30 s. Two engine files change, so the engine stamp (`engine_sha16`) on checks stored from now on differs from earlier ones; no re-check is triggered by that. A check a caller abandons still runs to its ceiling on the node."
+      ]
+    },
+    {
+      "version": "1.5.69",
+      "summary": "Release 1.5.69.",
+      "steps": [],
+      "notes": [
+        "Only a person's names withhold word by word: for an Off-limits entry, or an entity that shares its whole name, that is not a person, only its whole names and one-word names are protected, and \"the\", \"and\", \"this\" and their kind are never a word of any name (DR-82). No migration and no upgrade step. Data impact: none on stored rows. Answers that were withheld only because a learned alias such as \"the <name> App\" made \"the\" protected are answered again. On a node whose Off-limits reach includes a name of several words that is not a person's, the boundary's revision changes, so each share's search index is rebuilt once after the upgrade and questions answer `search_index_stale` until it is."
+      ]
+    },
+    {
+      "version": "1.5.70",
+      "summary": "Owner-node routine checkpoints and local generation queue timing.",
+      "steps": [],
+      "notes": [
+        "Migration 93 creates two checkpoint tables. No backfill or model calls. The companion Control Plane enables automatic yielding for eligible owner routines."
+      ]
+    },
+    {
+      "version": "1.5.71",
+      "summary": "Optional review of trusted owner claims and chronological Earshot checks.",
+      "steps": [],
+      "notes": [
+        "The owner-only claim card exposes the existing trust flag. Pending Earshot turns run oldest first and new conversation batches carry validated authorship into fact extraction. Existing checks and labels are preserved. No migration, replay or extra model calls."
+      ]
+    },
+    {
+      "version": "1.5.72",
+      "summary": "Repair owner trust and evidence previews. Check the event and period before reporting a contradiction.",
+      "steps": [
+        {
+          "id": "backfill-owner-claim-trust",
+          "kind": "derived_rebuild",
+          "title": "Restore trust on earlier unreviewed owner claims",
+          "why": "Early checks lack a trust flag. Skip reviewed claims and set aside marked synthetic delivery probes.",
+          "params": {
+            "targets": [
+              "owner_claim_trust"
+            ]
+          },
+          "idempotent": "Only missing trust flags and active synthetic checks qualify.",
+          "consent": "auto",
+          "cost": "One local scan of owner checks. No network or model calls.",
+          "order": 1
+        }
+      ],
+      "notes": []
+    },
+    {
+      "version": "1.5.73",
+      "summary": "Check evidence against the specific claim and distinguish partial support from context in Calibrate.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.74",
+      "summary": "Check who acted and limit support when a record omits a claimed quantity.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.75",
+      "summary": "Show file import progress and distinguish deferred enrichment in the terminal receipt.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.76",
+      "summary": "Support installed Horos routing for Home model packs and honor OpenAI pack settings.",
+      "steps": [],
+      "notes": []
+    },
+    {
+      "version": "1.5.77",
+      "summary": "Keep the private-source review summary beside Terminal confirmation.",
+      "steps": [],
+      "notes": []
+    },
+    {
       "version": "unreleased",
       "summary": "Staging entry for in-flight PRs. cut_release.py stamps this with the next version at release cut. Never executed by steps_between.",
       "steps": [],

@@ -257,7 +257,9 @@ def _local_topos_id() -> Optional[str]:
     return value or None
 
 
-def start_pairing(*, client_name: str, mode: str, topos_id: Optional[str] = None) -> Dict[str, Any]:
+def start_pairing(
+    *, client_name: str, mode: str, topos_id: Optional[str] = None, existing_key: Optional[str] = None,
+) -> Dict[str, Any]:
     body = {
         "computer_name": _computer_name(),
         "platform": current_platform(),
@@ -268,7 +270,7 @@ def start_pairing(*, client_name: str, mode: str, topos_id: Optional[str] = None
         # agent: the poll result carries `agent: {client}` in both modes.
         "mode": mode,
     }
-    if mode == "attach":
+    if mode in {"attach", "verify"}:
         # The id this node already runs under; the account adopts it, so the rows collected with no account
         # keep their Topos id and only the owner moves (local_identity.rescope_to_account).
         if not topos_id:
@@ -276,10 +278,20 @@ def start_pairing(*, client_name: str, mode: str, topos_id: Optional[str] = None
         body["topos_id"] = topos_id
     try:
         with _http_client() as http:
-            response = http.post("/v1/topos/device-pairing/start", json=body)
+            if mode == "verify":
+                if not existing_key:
+                    raise NeedsHuman("Device verification requires this computer's current Topos key.")
+                response = http.post(
+                    "/v1/topos/device-pairing/start",
+                    json=body, headers={"Authorization": f"Bearer {existing_key}"},
+                )
+            else:
+                response = http.post("/v1/topos/device-pairing/start", json=body)
     except httpx.HTTPError:
         raise NeedsHuman(CP_UNREACHABLE_MESSAGE)
     if response.status_code == 404:
+        if mode == "verify":
+            raise NeedsHuman("Device verification is not enabled on this control plane yet.")
         if mode == "add_agent":
             raise NeedsHuman(
                 "browser approval isn't available on this control plane yet; "
@@ -313,7 +325,7 @@ def start_pairing(*, client_name: str, mode: str, topos_id: Optional[str] = None
         "client": client_name,
         "poller_pid": None,
     }
-    if mode == "attach":
+    if mode in {"attach", "verify"}:
         # Kept so a restarted pairing (expired code) proposes the same id, and `--wait` can say what was kept.
         record["topos_id"] = topos_id
     return record

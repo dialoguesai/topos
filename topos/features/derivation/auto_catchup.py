@@ -506,7 +506,12 @@ async def run_scheduler_loop(conn_factory: Callable[[], Any], *, tick_seconds: f
         conn = conn_factory()
         return tick(conn) if conn is not None else {"decision": "no_database"}
 
-    await asyncio.sleep(startup_delay_seconds)
+    from ... import start_gate
+
+    if start_gate.enabled():      # the gate's word in place of the fixed delay (topos/start_gate.py)
+        await start_gate.wait_async("packs_auto_catchup")
+    else:
+        await asyncio.sleep(startup_delay_seconds)
     while True:
         try:
             await asyncio.to_thread(_tick)

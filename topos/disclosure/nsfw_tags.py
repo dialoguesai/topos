@@ -446,9 +446,11 @@ async def run_at_startup(connect: Callable[[], Optional[sqlite3.Connection]], *,
 
     from ..runtime_shutdown import is_shutdown_requested
 
+    from .. import start_gate
+
     sleep = sleep or asyncio.sleep
-    if delay:
-        await sleep(delay)
+    # Its own fixed delay, or with the start gate on the gate's word in its place (topos/start_gate.py).
+    await start_gate.after_start("nsfw_sweep", delay, sleep=sleep)
     while True:
         try:
             await asyncio.to_thread(run_sweep, connect, stop=is_shutdown_requested)

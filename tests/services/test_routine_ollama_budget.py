@@ -48,7 +48,7 @@ async def test_admitted_routine_uses_one_deadline(monkeypatch, outcome):
         return httpx.Response(200, json={"response": "ok"})
 
     @asynccontextmanager
-    async def admitted(body):
+    async def admitted(body, **kwargs):
         yield body
 
     def client(**kwargs):

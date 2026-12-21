@@ -287,7 +287,15 @@ BACKGROUND_YIELDS_TO_OWNER = _switch(
     "frame is classified). Off: background work waits for share answers only, as in 1.5.21.")
 OWNER_CAPTURE_APP_IDS = Switch(
     "TOPOS_OWNER_CAPTURE_APP_IDS", "list", ("chatgpt-shadow-extension",), ("chatgpt-shadow-extension",),
-    "Capture apps whose stamped AI-chat rows count as the owner's (OD-39); mirrors the control plane's list.")
+    "Capture apps whose stamped AI-chat rows count as the owner's (OD-39); mirrors the control plane's list. An "
+    "``app:source`` entry for another source adds that pair to the first-party pairs SOURCE_PROOF_DEFAULT counts.")
+SOURCE_PROOF_DEFAULT = _switch(
+    "SOURCE_PROOF_DEFAULT", "bool", True, True,
+    "DR-81, owner ruling of 3 Dec 2026: turning a source on is the owner's statement that the rows its own reader "
+    "or app writes are theirs (``source_proof.py``). On: a row the node's own reader wrote (the coding-tool "
+    "transcripts) and a row stamped by a first-party capture app on its own source prove their origin with no "
+    "owner receipt, into the source's one live install. Role, Off-limits, sensitivity, copies and the grant's own "
+    "checks are unchanged. Off: the rule of 1.5.62, where only a receipt or the OD-39 list counts.")
 # Lane AQ158 (answer quality candidates, 12 Oct 2026) and DF160 (13 Oct 2026, A2A-4 amendment 11): the candidate is
 # the default from 1.5.7 on. None of these changes which items a share releases, only which sentences about released
 # items are kept and how many released items the model sees. Each keeps its old name, so the behaviour of 1.5.6 is
@@ -548,7 +556,7 @@ SWITCHES = (
     BACKGROUND_YIELDS_TO_OWNER, REVIEW_PASS_BOUNDARY,
     REVIEW_PASS_BOUNDARY_MAX_AGE, SWEEP_INTEREST_VERDICT, SWEEP_INTEREST_VERDICT_FULL_EVERY,
     INDEX_NARROW_MEMBERS, INDEX_NARROW_OWN_ROW_EDITS, INDEX_NARROW_INTERESTS,
-    OWNER_CAPTURE_APP_IDS, SELECTIVE_FACTS, ANSWER_SUBJECT_WORDS, ANSWER_SUPPORT_JUDGE, ANSWER_ITEMS,
+    OWNER_CAPTURE_APP_IDS, SOURCE_PROOF_DEFAULT, SELECTIVE_FACTS, ANSWER_SUBJECT_WORDS, ANSWER_SUPPORT_JUDGE, ANSWER_ITEMS,
     ANSWER_SHORT_WORD_NAMES, ANSWER_QUESTION_ANCHOR, ANSWER_SUPPORT_JUDGE_TEMPLATE,
     ANSWER_TIME_SCOPE, ANSWER_TIME_RETRIEVAL, ANSWER_TIME_FILL, ANSWER_TIME_PROMPT, ANSWER_TIME_GUARD,
     ANSWER_CITATION_FORMS, ANSWER_NAME_CLASSES, ANSWER_DENSE, ANSWER_VECTOR_FLOOR, ANSWER_DENSE_ON_QUESTION,

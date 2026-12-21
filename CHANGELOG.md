@@ -9,9 +9,370 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
-### Fixed
+- [O] Local Ollama routine calls can use unused model-slot wait time to finish long prompts and replies. With default settings, generation can take up to ten minutes within the existing fifteen-minute node work budget.
 
-- `[O]` Local Ollama routine calls can use unused model-slot wait time to finish long prompts and replies. With default settings, generation can take up to ten minutes within the existing fifteen-minute node work budget.
+## [1.5.77] — 2026-12-20
+
+- [O] Keep the source name, sample record, and sharing details beside the Terminal confirmation for a private source.
+
+## [1.5.76] — 2026-12-20
+
+- [P] Let Home chat ask an installed Horos classifier which scopes to query. The app can fall back to Rules when Horos is unavailable or uncertain.
+- [O] Honor the OpenAI model and reasoning effort specified in the node generation request, and report the model that answered.
+- [O] Retire the unused Reasoning assignment in model packs.
+
+## [1.5.75] — 2026-12-19
+
+- [O] File imports show that processing has started and report deferred enrichment separately from the processed records.
+
+## [1.5.74] — 2026-12-18
+
+- [O] Check who performed the action separately from who wrote the record. Keep a concrete part of a compound claim as partial evidence and cap support when an explicit quantity is missing.
+
+## [1.5.73] — 2026-12-18
+
+- [O] Check each proposed citation against the event, period and material details. Resolve original records before excluding the same exchange and duplicate sources.
+- [P] Distinguish partial support and context on owner claim cards. Count partial support separately in weekly results. Existing personal labels remain unchanged.
+
+## [1.5.72] — 2026-12-18
+
+- [D] Backfill missing default trust on unreviewed owner statements without evidence. Set aside marked synthetic delivery checks. Preserve source records, labels and dismissals.
+- [O] Require matching events, periods and mutually exclusive propositions before reporting a contradiction. Proposed conflicts get a separate check within the existing deadline.
+- [O] Resolve earlier statements and derived citations from live owner records for Calibrate previews.
+
+## [1.5.71] — 2026-12-18
+
+- [P] Calibrate can now show when Topos took an owner claim at their word. The owner-only card includes the stored trust flag, and the owner can still add a personal verdict.
+- [O] Pending Earshot turns are checked oldest first. A deferred turn holds later turns from the same recording. Conversation fact extraction now receives the parser's validated authorship flag.
+
+## [1.5.70] — 2026-12-15
+
+- [S1] [P] The owner node records completed routine operations and checks cancellation before admitting the next operation. With a compatible Control Plane, eligible local read-only routines yield to waiting interactive requests between operations by default. A restart can resume saved work. An unacknowledged operation stays held to avoid duplicate execution. Two new SQLite tables store checkpoints. Existing routine definitions and run history require no backfill.
+- [O] Local generation timings now report node admission wait separately from model execution.
+
+## [1.5.69] — 2026-12-10
+
+### Fixed
+- **Only a person's names withhold word by word; "the" is never a word of a name.** `[P]` The Off-limits boundary
+  reaches every entity that shares a protected whole name, and every word of three letters or more in those
+  entities' names and aliases withheld on its own. One alias the resolver learned from one AI-chat message, "the
+  <product name> App" on a product that shared the whole name of an Off-limits entry, made "the" and "app" words of a
+  protected name. A word withholds where it is written capitalised, and a three-letter word through its pet-name
+  forms in any case. So every sentence that opened with "The", and every sentence with "they" or "them" in it, was
+  withheld. On one live node every share answer from that moment on ended `answer_protected`: a community app's polls
+  went from 6 of 6 answered to 0 of 6.
+  - **Owner's ruling (DR-82): only people's names withhold word by word.** A product, organisation, work, place,
+    goal or topic now withholds on a whole name or alias only (`PERSON_TYPES`, `word_by_word`, `worded`). A name of
+    one word is whole, so it keeps its part and its forms. An entity whose kind is not known (no `entity_type`
+    column, an Off-limits entry with no entity, a merge tombstone) is read as a person. The kind is read through the
+    boundary's recorded table read (`_table(..., optional={"entity_type"})`), so the review pass's replay (NR186)
+    still sees every read.
+  - **In every name, eleven words are never a word of it** (`NEVER_NAME_PARTS`): "the", "and", "for", "from",
+    "with", "into", "onto", "this", "that", "these", "those". A learned alias of a person ("the Landlord") must not
+    make "The" a name. A whole alias that is one of these words is still a protected term.
+  - **Not taken: a full English stop-word list.** On the owner's node, 29 of the 286 words of three letters or more
+    on a standard list are words of people's names, among them given names ("Bill", "Will", "Can"). The list would
+    release those people. The genitive rule's `_FUNCTION_WORDS` is not used for the same reason.
+  - The boundary revision already digests the words of names, so it moves only on a node whose closure reached a
+    non-person name of more than one word or one of the eleven words. No other node re-qualifies anything.
+
+## [1.5.68] — 2026-12-09
+
+### Changed
+- **The owner's live claim check waits for a local model by progress, not for 30 seconds.** `[C]` The owner door
+  (`verify_claim_owner`, the Fun Camera's truth mirror) refused any `deadline_s` above 30 and gave up at that
+  moment, so a check on a picked local model that needs longer than that for one call always ended `unable`
+  (measured on one host: 32 to 48 s for one warm call, every check lost). The door now accepts a ceiling of up to
+  30 minutes and fits it to the model the check runs on: a local model keeps the caller's ceiling and is judged by
+  progress, as on the inbound lane since 1.5.67 (a first token within what this host's measured load and prompt
+  speed need, then no gap in the tokens), and its reader may use the whole ceiling unless the caller set
+  `read_timeout_s`; a hosted model is held to 30 s whatever the caller asks. A caller that still asks for 30 s or
+  less keeps that deadline; on a local model its reader may now use all of it, where it was cut off at 8 s.
+- **A local model's judge answers in a shorter shape.** `[C]` The judge labelled every excerpt as a list of
+  `{"n", "label"}` objects; a local model now answers one object, each excerpt number a key and its label the value
+  (`JUDGE_OUTPUT` "keyed", chosen by `LocalChat`). Same question, same labels, fewer tokens to write. Measured on
+  one host with the picked local 27B, which writes about 9 tokens a second: six claims (three true, three false),
+  ten excerpts each, the reply went from 158 tokens to 70 at the median and the judge stage from 26 s to 18 s, with
+  the same six verdicts. The hosted model keeps the list of objects: it was not measured there.
+- **A local model's reader writes its reply on one line.** `[C]` Under the JSON grammar the local 27B laid its
+  reply out over indented lines, and a third of what it wrote was spaces and line breaks. One sentence appended to
+  the reader's prompt for a local model (`ONE_LINE_JSON`) took the reply from 126 tokens to 69 at the median and
+  the reader stage from 13.3 s to 8.0 s on the same six claims, with the same verdicts. Together the two changes
+  take a check's model time on that host from about 39 s to about 26 s; fetching the evidence (2 to 40 s in those
+  runs) is untouched. The hosted model's prompt is byte for byte what it was.
+
+## [1.5.67] — 2026-12-07
+
+### Added
+- **An app can take back records it sent (`app_ingest` `retract`).** `[D]` A transcript app that sends a preview
+  line by line while recording, then the finished turns under other ids after Stop, had no way to remove the
+  preview, so the conversation kept its words twice (90 preview lines beside 20 turns for one 9-minute recording).
+  An app write may now carry `retract`, a list of at most 500 ids it sent earlier, with or without records. Each is
+  removed as the owner's Data Explorer delete removes a row with its full lineage: the stored row, its raw copy (so
+  a reprocess does not bring it back) and what was derived from it. An app reaches only what it could overwrite:
+  rows of its own source, in the write's dataset, leaf rows only (a conversation stays), and never a row the owner
+  holds unless it writes as the owner's own app. The reply gives counts (`records_retracted`, `retract_missing`,
+  `retract_refused`); an id with no row is not an error.
+
+## [1.5.66] — 2026-12-07
+
+### Changed
+- **The claim lane judges a local model by progress, not by a fixed timeout, and a timeout never loses work.** `[C]`
+  The lane's local reader cap was 20 s, sized on one machine. On another it timed out most checks: a warm reader
+  call there took 45 to 56 s, and the claim lane's 27B and the derivation lane's 9B, which did not fit in memory
+  together, reloaded each other on almost every request. Each timeout was stored as `unable`, spent one of three
+  attempts, and the row then fell out of the 7-day window unchecked.
+  - *Progress, not total time.* Local replies are streamed. Once sent, a call waits for its first token as long as
+    this host's measured load and prompt speed say it needs (three times the expectation, at least 120 s), then fails
+    only when tokens stop for 60 s. Time spent queued at the node's model gate does not count. The new failure
+    causes are `load_timeout` and `stalled`.
+  - *Measured per machine.* The node keeps each local model's running load time and prompt and generation speed
+    from the host's own counters, and shows them in the local serving status.
+  - *Background work in turns.* Background requests to a second model wait while the first model's background work
+    is running or ended in the last 30 s, for at most 120 s, so two lanes on two models alternate in runs instead of
+    on every request. A model the host already has loaded beside it is not held. The owner's own requests are never
+    held. `TOPOS_LOCAL_MODEL_BATCH_S=0` turns this off.
+  - *Cheaper checks.* The reader asks for only as many claims as the lane checks (one at effort low; it asked for
+    three), and its reply is capped by length.
+  - *Deferred, not spent.* A check the machine could not finish (no load, no first token, a stall, the deadline, no
+    host, a 5xx) is not stored and spends no attempt. The record is owed again after a wait that doubles from 10
+    minutes up to 6 hours, even once it is older than the window (`truth_deferred`), and the lane rests 5 minutes
+    before queuing more. Rows stored as timeouts by earlier builds are checked again past the three-attempt cap. An
+    unparseable reply or a model error still counts as an attempt.
+
+## [1.5.65] — 2026-12-07
+
+### Added
+- **`topos-node verify-device`: an existing Topos qualifies for lost-device revocation.** `[O]` A Topos set up
+  before lost-device revocation, or after a completed credential rotation, proves custody of its key to its
+  configured control plane, shows a short approval code, and receives the exact replacement key once the owner
+  approves the named Topos. An interrupted attempt resumes on the same service; the saved credential is replaced
+  atomically and the node asks for a restart (#333). Needs the control plane's feature-gated revocation routes and
+  the web approval page; without them the command stops with a retry message and changes nothing.
+
+### Fixed
+- **A transcript speaker is the owner or one address-book person, not a new contact per label.** `[C]` A
+  transcript app names its speakers ("Me", a first name, "Voice 2") and the node keyed a contact by that label, so
+  every recording minted strangers: on one owner's node a single recording left three new contacts where there were
+  two known people and the owner, and the owner's own lines sat under a contact called "Me" as someone else's speech.
+  - *The owner.* The parser carries the app's per-line owner flag (`is_owner`), and a line becomes the owner's
+    (`is_from_self`, the dataset's own contact) only through an owner door (`owner_app`, owner upload, local sync).
+    An unstamped relay write keeps the line someone else's, so an app's say-so never becomes the owner's speech.
+  - *A person by name* (`storage/canonical/speaker_contacts.py`). Any other label links to an address-book person
+    in any of the owner's datasets only when it names exactly one of them: the full name, or a one-word label that
+    is exactly one person's first name. On that node 160 of 399 first names belong to two or more people, so those,
+    labels with digits or brackets ("Voice 2", "Me (live)") and non-matches stay a contact of their own, as before.
+    The link uses the address book's hash key in the writing dataset, the key the node already ties one person
+    across datasets with; nothing is moved or merged.
+  - *A re-send heals.* Sending a recording again moves its lines and the conversation's participant to the owner or
+    the matched person, and leaves no participant behind for the old label. Lines already stored change only then.
+
+### Changed
+- **The claim lane checks app transcripts, and trusts the owner's first claim.** `[D]` An installed source whose
+  definition names the transcript parser is checked as a transcript, so the owner's spoken lines enter the lane.
+  The owner's rule: assume trust first, then report what contradicts.
+  - *Trust first.* An owner claim that nothing backs and nothing goes against is stored `trusted` (a new
+    `truth_checks` column, added on first use). The owner's earlier claims that were not contradicted, dismissed or
+    labelled false become evidence for a later claim that shares at least two words with one (lane `owner_claim`,
+    at most 3 shown). Labels still never feed back as evidence.
+  - *Contradictions in every category.* The judge is asked for contradicting records in every claim category, so a
+    later claim that disagrees with the record is reported instead of passing as unbacked.
+- **App ingest names a missing source.** `[P]` A write for a source that is not installed on the node is refused
+  with `error_code: "source_not_installed"` (was `engine_error`), so the control plane can ask the owner to finish
+  setting the app up. The message text is unchanged.
+
+## [1.5.64] — 2026-12-03
+
+### Added
+- **Proof that a row is the owner's own now comes with every source, by default (DR-81).** `[P]` Sharing releases
+  only what the owner wrote, so each row must prove where it came from before the review model reads it. That proof
+  was a separate owner step per source (a receipt naming one app id, a standing statement, a signed export), and
+  nothing told the owner a step was missing. On one owner's node, read on 3 Dec 2026: the automatic review ran on
+  every ingest and withheld every new row at this gate from 5 Nov on (`assessed 0` each day); the only source that
+  had ever kept proving new rows was one capture app, and it stopped arriving on 4 Nov. A journaling app's 581
+  entries were stamped by their door but named an app id its month-old receipt did not; 7,994 owner prompts read by
+  the node's own coding-tool readers had no proof path at all; a share with a 30-day window was down to 24 items,
+  all from one evening, and would have been empty within a day. The owner's ruling: turning a source on is the
+  statement that the rows its own reader or app writes are theirs.
+  - *Every source declares a method* (`permissions_v2/source_proof.py`): `node_reader`, `capture_app`,
+    `owner_import`, `native_origin` or `no_family`, decided by how its bytes arrive and which family they land in.
+    `tests/permissions_v2/test_source_proof_default.py` fails on a bundled source with none, so a new source cannot
+    ship with no answer.
+  - *The node's own readers.* A user-role row of a coding-tool transcript source proves when the reader lane wrote
+    it into the dataset of the source's one live install. The reader now names itself on its rows
+    (`writer_app_id = topos-node-reader:<source>`, a name no relay stamp or pusher can carry); a row it wrote before
+    that carries no app and counts the same way, because no push or upload door accepts a `local_sync` source.
+  - *First-party capture apps.* A row stamped `owner_app` with the app's name, into the install's dataset, proves
+    when the app is paired with that source (`source_proof.FIRST_PARTY_PAIRS`, the control plane's
+    `OWNER_CAPTURE_APP_DEFAULT` pair for pair: the journaling app on its journal, the browser plugin on visits and
+    page events), with no receipt. The app's "What counts as yours" list shows these as yours. The owner's word
+    still wins: an app they called "not mine", or withdrew a receipt from, loses the default (and "not mine" is now
+    accepted for these apps); a later "mine" is a receipt and counts as before.
+  - *Unchanged.* An assistant's reply, a grantee's or third party's write, the owner's automation, an owner-socket
+    write to a pushed source, an unpaired app, a row in another dataset, and a source with no live install or two
+    all still prove nothing. Off-limits, sensitivity, copies, consent and each grant's own sources, domains and
+    window run where they ran. Person-to-person messages still need the link to the owner's own sent message
+    (iMessage: the standing statement over the Messages accounts), and rows written before the node recorded
+    writers still need the owner's receipt.
+  - *What it trusts that the old rule did not.* A transcript reader trusts its folder: a process running as the
+    owner can put text there and it becomes a prompt of the owner's (the same process could already write the owner
+    socket). The first-party pairs are a second copy of the control plane's list; nothing checks the two yet.
+  - *Rows already on the node are re-checked at once.* The catch-up's proof digest now holds the rule, the
+    first-party pairs, the capture list's pairs and the owner's "not mine" answers while the default is on, so an
+    upgrade starts one full assessment pass instead of waiting for the nightly one (02:00–06:00 local). With the
+    default off the digest keeps its bytes.
+  - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.63 and earlier.
+
+## [1.5.63] — 2026-12-03
+
+### Added
+- `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
+- `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
+
+### Fixed
+- `[P]` Engine and sync relays verify certificates and hostnames, restrict cleartext connections to loopback, and keep relay credentials on the original origin.
+- **A test session really runs with the privacy-filter warm-up off.** `[O]` `tests/conftest.py` set
+  `SANITIZATION_PREWARM_ON_STARTUP=false` below its own `import topos.core.handlers`. That import builds the settings
+  singleton, and settings read the environment once, so the session's settings kept the default (on). It had been so
+  since 15 Aug 2026, when the handler imports were added above the line. Every app start on those settings spawned
+  the real warm-up. Measured on one local run of `tests/topos`, `tests/engine` and `tests/sanitization` (4,613
+  passed): 20 app starts in 9 files of `tests/topos` each called `prewarm_sanitization_models` on a worker thread, the
+  first loaded the model in 4.2 s, and `prewarm._state` read `ready` instead of `idle` for every test after it. A
+  start through a helper that re-imports the settings built a new object after the variable was set and was not
+  affected, which is why it was 20 starts and not all of them. With an empty model cache the first of those calls
+  goes to the Hub for the weights (read from `hub_pipeline.load_pipeline`, not observed), which is what the variable
+  was added to stop. The line now sits above every topos import. No test needed the warm-up: the same three
+  directories pass with it off, test for test (4,613 passed and the same 2 skipped on both orders, with no warm-up
+  call and `_state` still `idle` at the end; both runs on the tree before 1.5.62). `TOPOS_CLUSTER_LLM_LABELS`, also
+  set below the imports, is read from the environment at every call and was never affected. Test:
+  `tests/test_session_prewarm_off.py` (two of its three tests fail on the old order; the third is their control).
+  Test bootstrap only: no product code changed.
+
+## [1.5.62] — 2026-12-02
+
+### Added
+- **A node that leaves on purpose says so.** `[P]` A graceful stop, a crash and a dropped network all reached the
+  control plane as the same closed socket. The control-plane client now sends `engine_goodbye` (`reason`:
+  `stopping`, `idle` or `system_sleep`; no `status`) after its drain and before its close, on both stop paths; a
+  goodbye that cannot be sent within 2 s is skipped and the stop goes on. `engine_register` and `engine_heartbeat`
+  gain the capability `presence_goodbye_v1`, `process_started_at` (fixed for the life of the process) and `backlog`
+  (`{"ingestion": n, "jobs": n}`: pipeline jobs queued or running, from the counts each lane already keeps in
+  memory; a count that cannot be read is left out). A client that finds the wall clock 30 s or more ahead of the
+  monotonic clock (the machine was suspended) ends its reconnect backoff at once and puts
+  `wall_clock_jump_seconds` on the first register or heartbeat of the new connection. A control plane from before
+  this sees the extra fields and one extra frame, which it drops. Tests: `tests/topos/test_asleep_goodbye.py`,
+  `tests/topos/test_presence_backlog.py`.
+- **Idle sleep, off by default.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, a node with no work in hand for
+  that long sends `engine_sleep_request` (`idle_seconds`, `jobs_running`, `inflight`, `next_routine_due_at`) and
+  acts on the `engine_sleep_decision` with the same id. Work in hand is a request waiting for a handler slot (and
+  any such request from the moment it arrives, however quickly it is served), one
+  of the owner's own interactive requests, a share's answer job, a pipeline job queued or running, the
+  share-index catch-up pass, or a share index still owed. The control plane's timer reads (its routine scheduler,
+  the open app's health probe) are not, or no node would ever be idle. `stay`, or no answer within 15 s, starts
+  the idle clock again. On `sleep` the node looks once more, drains as a stop does, says goodbye (`idle`, with
+  `expect_back_by` when a routine is scheduled) and closes; then `TOPOS_IDLE_SLEEP_ACTION` decides: `exit` (the
+  node's own clean stop, process code 0) or `disconnect` (the process stays up, off the control plane, until a
+  local request or local work). The tests drive the client against a scripted socket and a websocket on a
+  loopback port, and the exit code is measured on a stand-in server. The client was also run against the control
+  plane's own asleep-state branch over a loopback socket (the goodbye, the handshake to an idle sleep, a wake). No
+  full node was started.
+  Tests: `tests/topos/test_idle_sleep_handshake.py`, `tests/topos/test_asleep_real_socket.py`,
+  `tests/topos/test_node_stop_request_exit.py`.
+- **Sleep notices from the shell.** `[P]` `POST /v1/shell/system-sleep` and `/v1/shell/system-wake`, taken from
+  this machine only and never from a browser page. On the first the node says goodbye (`system_sleep`) and holds
+  its socket closed until the machine has slept and woken (the wake notice, the clocks, or 120 s with no sleep);
+  on the second it connects at once. No shell calls them yet.
+- **A start report.** `[P]` One log line per process, `start_report …`, written when the start has settled (ten
+  quiet seconds after the first request somebody made was answered) or two minutes after startup, whichever is
+  first: seconds from the process's start to the database open, the first migrated connection, the first
+  `engine_register` and the first answered request; peak memory at the register and at the report (and memory
+  now, on Linux); CPU seconds; share indexes proven, missing and not yet proven; index builds run. Numbers and a
+  few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
+  measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
+- **A node that sleeps when idle loads no model at start.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, app
+  startup no longer loads the privacy filter ahead of any request and no longer imports torch. It starts no
+  prewarm task at all, so the prewarm status the shell reads stays at rest, as it does with the setting off. The
+  first row that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
+  (`ModelCache.acquire` calls `torch_runtime.configure`), so the August deadlock's mitigation holds whichever way
+  torch arrives. `TOPOS_TORCH_AT_START` says so explicitly either way. Measured on an empty node: 220 MB at the
+  first register and 228 MB at its peak, against 341 to 354 MB at the register and a peak of about 1,150 MB
+  before. A node with idle sleep off starts exactly as it did; `SANITIZATION_PREWARM_ON_STARTUP` keeps its default.
+  The start report gains `torch_loaded` and `models_loaded`. Tests:
+  `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
+  constructor in the package to the model cache's loaders.
+- **A start gate, off by default: serve first.** `[P]` With `TOPOS_START_GATE=on`, the work a start used to
+  begin on fixed delays waits until the start has settled: the first `engine_register` is out and no request a
+  person made has been in hand for `TOPOS_START_QUIET_SECONDS` (10), or `TOPOS_START_SETTLE_MAX_SECONDS` (120)
+  have passed since the register (since the process started, on a node that never registered). It then lets the
+  starters go two seconds apart, in order: builds of shares with no index, the refresh loop, pipeline recovery
+  and the graph reconcile, the pipeline lanes and their catch-up queueing, the first full index sweep, the
+  upgrade runner's heavy steps, the NSFW and PII sweeps, the two schedulers, the scope head's warm and the
+  privacy filter's load. Not held back: opening the database, connecting, registering, loading the sharing
+  runtime, the start-up basis check of each share's index, and storing a delivered write. "A request a person
+  made" is idle sleep's test (a control-plane request outside the fast lane; a local request that is not a
+  supervision read). Once settled it stays settled. It decides only when background work may begin; nothing
+  that decides what a request receives reads it. Off, every starter keeps its own fixed delay. The start report
+  gains `gate`, `settled_s` and `settled_by`. Tests: `tests/topos/test_start_gate.py`.
+- **Durable index debt, off by default.** `[P]` With `TOPOS_INDEX_DEBT_DURABLE=on`, the builds the refresh loop
+  owes are written to its state file as they are queued (`owed`: share id to cause words) and queued again at
+  the first observation after a start, for every share that is still an active search share. Two kinds of owed
+  build used to live only in memory and were lost when the process exited before they ran: one queued because
+  the browsing interests moved, and one queued because the facts moved (the new fact digest was kept at once, so
+  the next start saw no move). The share then served what it held, without what was new, until something else
+  rebuilt it. A process that dies inside an interest refresh (`interest_run_open`) asks for those shares' builds
+  at its next start. Off, the loop and its file are exactly as before. Tests:
+  `tests/topos/test_cheap_restarts_durable_debt.py`.
+- **The PII sweep's full walk is every six hours, not every start; off by default.** `[P]` The disclosure sweep
+  reads and hashes every row once after startup and every six hours, but "when did the last full walk finish"
+  was a local variable, so every start made one. With `TOPOS_DISCLOSURE_VERIFY_KEPT=on`, `engine_config` keeps
+  when the last finished full walk began and the layer version it ran under (`disclosure_sweep.verified`); a
+  start within six hours of that, under the same version, begins with a pending walk, and the next full walk comes when it
+  would have come had the process never stopped. Another layer version, a time in the future, an unreadable
+  value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
+  Tests: `tests/topos/test_disclosure_verify_kept.py`.
+- **Idle sleep finishes a build it started, and is no longer held awake for good by one that cannot be made.**
+  `[P]` `TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS` (1800; read only while idle sleep is on). A share that should
+  have an index and is not proven served counts as work in hand for that long from when this process first saw
+  it owed, per share, starting again if it is served and later owed again. After that it is a recorded debt: the
+  node may ask to sleep, the log says how many it asked with, readiness goes on naming the share
+  (`unserved_grants`, `catching_up`), and the next start takes its build up again. With the bound on, a
+  share-index build that is running (the build slot is held) is work in hand too, so a sleep never cuts one;
+  and so is a start that the start gate has not yet settled. At 0 the rule is the one from before: an owed index
+  keeps the node awake for ever and a running build is not read. Nothing new is sent to the control plane.
+  Tests: `tests/topos/test_idle_sleep_owed_indexes.py`.
+- **A clean stop truncates the write-ahead log and says it was clean.** `[P]` After its writers have stopped, a
+  clean stop folds the database's write-ahead log back and truncates it, spending at most two seconds (SQLite's
+  wait for a busy database is capped at that, and a copy still running when it passes is interrupted, which
+  leaves a valid shorter log). Nothing checkpointed at stop before: a node with a 3.2 GiB database carried a
+  131 MiB log into its next start. `TOPOS_STOP_CHECKPOINT=off` skips it. A record beside the database,
+  `stop-state.json` (`clean`, `at`, `reason`, `version`), is written `clean: false` at each start and
+  `clean: true` at a clean stop, and the start report says `last_stop=clean|unclean|unknown`. Nothing else
+  reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
+  source to hold that. The record follows the report's switch (`TOPOS_START_REPORT=off`: neither read nor
+  written). Both act only on the database file the process has open, never on a default path.
+  Tests: `tests/topos/test_stop_state.py`.
+- **A pin on what every share index's basis binds.** `[P]` `tests/topos/test_index_basis_pin.py` fails when a
+  change moves the index format, the member-vector rule, the review guard's version, a rubric's or the
+  assessment model's revision, a fact catalog, the Off-limits closure's version or revision contract, the
+  protection clock's contract, or the set of fields a basis carries. Each of those makes every index built
+  before it stale at the next start, with each share refused until its index is rebuilt. That stays; the pin
+  makes it deliberate, and its message asks for a changelog note. It changes nothing an index is judged by.
+
+### Fixed
+- **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured
+  on one start as 149 s then 111 s for one share and 106 s then 88 s for another. The start-up queue asked again
+  for the share whose build was already running, which reads as a new owner change and is built once more;
+  `request_missing` now leaves out what is queued or building. And the refresh loop's restore, queued because the
+  file was gone, could run before the observation that would have settled it and rebuild a share the queue had
+  just published; `run_pending` now settles such an entry, with no build, when the index is there again and
+  passes the request path's own basis check (`check_own(members=False)`). Only a restore queued for a drop is
+  settled this way, never a build owed by an index that kept serving: the entry's causes are read again under
+  the loop's lock when it is settled, so a cause that arrived while the check ran keeps the entry owed and
+  built. A pass that builds nothing writes no receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
+- **A build file a dead run left is shredded when the runtime makes its index service**, not at the first sweep
+  ten seconds later. Such a file holds its members' term bags in plain text. A build of the running process is
+  never touched, and the shred never runs under the write gate (a caller that holds the gate gets it on a
+  thread of its own). Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
 
 ## [1.5.61] — 2026-11-30
 

@@ -1,4 +1,13 @@
-"""Parser for VoxTerm transcript segments (ui_stream / app_ingest)."""
+"""Parser for VoxTerm transcript segments (ui_stream / app_ingest).
+
+Also the parser for connector-declared transcript sources that send the same flat shape. Two things
+the messenger parser does not carry, because a transcript's speaker is a label, not a handle:
+
+- ``sender_is_name``: the sender is a speaker name ("Me", "Juno"), so the contact step may link it
+  to the owner or to an address-book person by name (``storage/canonical/conversations_tables.py``).
+- ``is_owner`` (typed bool only) becomes ``is_from_self``. That is the app's say-so: it reaches the
+  stored row only when the write came through an owner door (``canonical_pipeline.parser_vouches_for_self_flag``).
+"""
 
 from __future__ import annotations
 
@@ -34,6 +43,9 @@ def _voxterm_to_messenger_shape(payload: Dict[str, Any], record_id: str) -> Dict
             metadata[key] = payload[key]
     if metadata:
         messenger["_metadata"] = metadata
+    # Only a typed flag: "true"/1 from a careless sender is no claim at all.
+    if type(payload.get("is_owner")) is bool:
+        messenger["is_from_me"] = payload["is_owner"]
     return messenger
 
 
@@ -48,6 +60,8 @@ class VoxtermTranscriptParser(Parser):
         payload = raw.payload
         shaped = _voxterm_to_messenger_shape(payload, raw.record_id)
         normalized = _normalize_messenger_payload(shaped, shaped["message_id"], self.dataset_id)
+        if normalized.get("sender_id"):
+            normalized["sender_is_name"] = True
         return NormalizedRecord(record_id=normalized["message_id"], payload=normalized)
 
     def validate(self, record: RawRecord) -> ValidationResult:

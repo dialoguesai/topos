@@ -486,10 +486,8 @@ async def handle_compute_invoke(message: Dict[str, Any]) -> Optional[Dict[str, A
 def _unusable_num_ctx(payload: Dict[str, Any]) -> Optional[str]:
     """Check `num_ctx` alone, not the whole `GenerationRequest`.
 
-    Validating the envelope here would be the obvious move and the wrong one:
-    `GenerationRequest.max_tokens` caps at 4096, while the routines lane
-    deliberately asks for 8000-16000 to clear the reasoning floor. So only the
-    bound that has no other enforcement on this path is applied.
+    The relay accepts a different envelope from the HTTP API, including
+    streaming fields. Apply the context bound without parsing the HTTP body.
     """
     raw = payload.get("num_ctx")
     if raw is None:
@@ -639,6 +637,11 @@ async def handle_llm_generation(message: Dict[str, Any]) -> Optional[Dict[str, A
             result = await get_services().llm.generate(
                 payload, on_delta=on_delta, on_protocol=on_protocol
             )
+        timings = (result or {}).get("timings")
+        if isinstance(timings, dict) and "node_queue_ms" in timings:
+            stages = {key: value for key in ("node_queue_ms", "load_ms", "prefill_ms", "decode_ms")
+                      if type(value := timings.get(key)) in (int, float)}
+            logger.info("llm_generation timings: id=%s stages_ms=%s", req_id, stages)
         logger.info(
             "llm_generation done: id=%s model=%r output_chars=%d elapsed_s=%.1f wall_s=%.1f",
             req_id,

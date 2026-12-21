@@ -911,6 +911,14 @@ def serve_with_tray(
         on_quit=stop_server,
         log_path=log_path,
     )
+
+    def exit_requested() -> None:
+        # The node asked for its own exit (an accepted idle sleep, node_stop.request_exit). The server stops now;
+        # closing the tray ends run() below, and its end is the same stop_server a Quit runs.
+        server.should_exit = True
+        tray._close_tray_only()
+
+    node_stop.set_exit_request(exit_requested)
     try:
         tray.run()
     except KeyboardInterrupt:
@@ -922,6 +930,7 @@ def serve_with_tray(
         except KeyboardInterrupt:
             stop_server()
     server_thread.join(timeout=10)
+    node_stop.set_exit_request(None)   # this server is done; nothing is left to ask
 
     # A Select Topos click can only be honoured here: the node it has to stop
     # is this process, so the swap waits until the server thread is done and
