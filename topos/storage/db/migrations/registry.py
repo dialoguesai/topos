@@ -359,6 +359,10 @@ from .journal_entries_coordinates_v1 import (
     MIGRATION_ID as JOURNAL_COORDINATES_V1_ID,
     apply_journal_entries_coordinates_v1_up,
 )
+from .conversations_coordinates_v1 import (
+    MIGRATION_ID as CONVERSATIONS_COORDINATES_V1_ID,
+    apply_conversations_coordinates_v1_up,
+)
 
 # Append-only. Never rename, reorder, or delete a shipped id — fixes are new entries.
 # ``always_run`` matches the historical ensure_migrations_applied re-run set.
@@ -520,6 +524,10 @@ MIGRATIONS: List[MigrationSpec] = [
     _spec(91, JOURNAL_COORDINATES_V1_ID, apply_journal_entries_coordinates_v1_up, always_run=True),
     _spec(92, TRUTH_AUDIT_V1_ID, apply_truth_audit_v1_up),
     _spec(93, ROUTINE_CHECKPOINTS_V1_ID, apply_routine_checkpoints_v1_up),
+    # 94, 21 Dec 2026: where a conversation took place (a recorder app's phone position), the same four nullable
+    # columns on conversations, owner-only (DISCLOSURE_RULES DR-77). Additive, PRAGMA-guarded, reads no row;
+    # always_run like 91 because the conversations writer creates its table on first use.
+    _spec(94, CONVERSATIONS_COORDINATES_V1_ID, apply_conversations_coordinates_v1_up, always_run=True),
 ]
 
 

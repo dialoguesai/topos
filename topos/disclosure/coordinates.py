@@ -1,4 +1,4 @@
-"""Where a journal entry was written: exact coordinates, readable by the owner only (DISCLOSURE_RULES DR-77).
+"""Where a journal entry was written, or a conversation took place: exact coordinates, owner-only (DR-77).
 
 Grow's phone app can record the position an entry was posted from. Its Cloud Function adds four fields to a
 ``grow_journal`` app_ingest record when the entry has one, and leaves them out otherwise:
@@ -21,6 +21,14 @@ Owner rulings, 18 Nov 2026:
    option to limit precision to others.)" The exact value is stored; ``PRECISION_TRANSFORMS`` are grant field
    transforms, beside ``timestamp_to_date``, that coarsen a shared position. While ``COORDINATES_SHAREABLE`` is
    False they never reach a grantee, because the grantee paths drop the columns before any transform runs.
+
+Conversations, 21 Dec 2026: a recorder app (one sending the ``voxterm.transcript.v1`` shape) may send the same four
+fields on each line of a recording, for where the conversation took place. The node keeps them on the
+conversation's ``conversations`` row (migration ``conversations_coordinates_v1``), never on a message, under the same
+four names, so every door above that withholds them by name withholds them there too. The ruling is DR-77's: only
+the owner's own surface reads them. Unlike Grow, an app can take a conversation's place back: a line that sends
+``latitude`` and ``longitude`` both as JSON null clears it (``place_update``). A line that leaves the fields out
+changes nothing.
 """
 
 from __future__ import annotations
@@ -112,6 +120,23 @@ def coordinate_fields(payload: Mapping[str, Any]) -> Dict[str, Any]:
 
 def has_position(record: Mapping[str, Any]) -> bool:
     return record.get(LATITUDE) is not None and record.get(LONGITUDE) is not None
+
+
+def place_update(payload: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """What one incoming record says about its conversation's place, for ``conversations``.
+
+    - A usable position (``coordinate_fields``): the four fields to store.
+    - ``latitude`` and ``longitude`` both present and both JSON null: all four None, which clears a stored place.
+      The owner removed it in the app, and the app says so on its next send.
+    - Anything else (the fields left out, or a position that does not validate): None, the stored place stands.
+      A bad value is never read as a removal.
+    """
+    fields = coordinate_fields(payload)
+    if has_position(fields):
+        return fields
+    if LATITUDE in payload and LONGITUDE in payload and payload[LATITUDE] is None and payload[LONGITUDE] is None:
+        return {name: None for name in COORDINATE_COLUMNS}
+    return None
 
 
 # ------------------------------------------------------------------ who reads them

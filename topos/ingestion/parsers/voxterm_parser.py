@@ -7,6 +7,11 @@ the messenger parser does not carry, because a transcript's speaker is a label, 
   to the owner or to an address-book person by name (``storage/canonical/conversations_tables.py``).
 - ``is_owner`` (typed bool only) becomes ``is_from_self``. That is the app's say-so: it reaches the
   stored row only when the write came through an owner door (``canonical_pipeline.parser_vouches_for_self_flag``).
+
+And one thing about the conversation rather than the line: where it took place. ``latitude``, ``longitude``,
+``location_accuracy_m`` and ``location_taken_at`` (the names a Grow journal record uses) travel under
+``CONVERSATION_PLACE_KEY`` to the conversations writer, which keeps them on the ``conversations`` row, owner-only
+(``disclosure/coordinates.py``, DR-77). They never go into the message's metadata, which other readers see.
 """
 
 from __future__ import annotations
@@ -21,6 +26,11 @@ from .base import NormalizedRecord, Parser
 from .messenger_parser import _normalize_messenger_payload
 
 logger = logging.getLogger("topos.ingestion.parser.voxterm")
+
+#: The normalized record's key for its conversation's place: a dict of the four coordinate columns, all None to
+#: clear the stored place, or absent to leave it (``disclosure.coordinates.place_update``). Read by
+#: ``canonical_pipeline.build_staging_record`` and ``ConversationsTablesManager.upsert_message_batch`` only.
+CONVERSATION_PLACE_KEY = "_conversation_place"
 
 
 def _voxterm_to_messenger_shape(payload: Dict[str, Any], record_id: str) -> Dict[str, Any]:
@@ -62,6 +72,11 @@ class VoxtermTranscriptParser(Parser):
         normalized = _normalize_messenger_payload(shaped, shaped["message_id"], self.dataset_id)
         if normalized.get("sender_id"):
             normalized["sender_is_name"] = True
+        from ...disclosure.coordinates import place_update
+
+        place = place_update(payload)
+        if place is not None:
+            normalized[CONVERSATION_PLACE_KEY] = place
         return NormalizedRecord(record_id=normalized["message_id"], payload=normalized)
 
     def validate(self, record: RawRecord) -> ValidationResult:

@@ -1732,7 +1732,8 @@
       "steps": [],
       "notes": [
         "Claim audit improvements apply to future events. No historical reconstruction or schema migration.",
-        "Preserve completed microphone segments on new ingestion. Existing canonical transcripts are left intact and no reprocessing is scheduled."
+        "Preserve completed microphone segments on new ingestion. Existing canonical transcripts are left intact and no reprocessing is scheduled.",
+        "Migration 94 (conversations_coordinates_v1) adds four nullable place columns to conversations. Existing rows keep no place; nothing is reprocessed. A transcript source fills them on new ingest."
       ]
     }
   ]

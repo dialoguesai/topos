@@ -16,6 +16,16 @@ The machine-readable twin of each release is
 - [O] Let the owner preview the small diagnostics report the node would share with Dialogues (three request totals since start, OS family, CPU architecture and count; no content, names, paths or keys). This build cannot send it: there is no collector or recipient, so both send actions are refused. The preview is `POST /diagnostics/dialogues/preview` on the owner socket; see `docs/DIAGNOSTICS_SHARING.md`.
 - [O] Record trust decisions, direct citations of earlier owner claims, and corrections to retained checks in the owner audit history. Measure time waiting to enter the retrieval worker separately from work inside it.
 - [O] Preserve segment IDs and recognition timestamps when completed microphone utterances arrive in a transcript. Applies to new ingest without rebuilding stored transcripts.
+- [S1] [C] [P] Keep where a recorded conversation took place, for the owner only. A transcript source on
+  `voxterm.transcript.v1` (Earshot, VoxTerm) may add `latitude`, `longitude`, `location_accuracy_m` and
+  `location_taken_at` to each line, the names a Grow journal record uses. Migration `conversations_coordinates_v1`
+  (94, always_run) adds the four nullable columns to `conversations`; the parser validates them as Grow's are
+  validated and the conversations writer stores them exact on the conversation's row, never on a message. A line
+  that leaves the fields out keeps the stored place; a line with `latitude` and `longitude` both null clears it. Only
+  a line the store accepted counts, and only on a row recorded under the writing source. DR-77 applies unchanged:
+  the table tools withhold the columns by name from every caller but the owner's own app and ignore a sort by them,
+  the grantee query pipeline drops them, and nothing derived is handed them. The owner's map reads located
+  conversations through `get_table_rows` on `conversations`, newest `location_taken_at` first.
 
 ## [1.5.77] — 2026-12-20
 
