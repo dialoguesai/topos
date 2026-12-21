@@ -9,6 +9,7 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+- [O] Local Ollama routine calls can use unused model-slot wait time to finish long prompts and replies. With default settings, generation can take up to ten minutes within the existing fifteen-minute node work budget.
 - [O] Close a `reflection_sweep` job left over from before 1.5.39 when the node starts. Such a row was never claimed and stayed `queued` for good; it is now marked `done` with a `retired` reason. Finished rows are left alone, nothing is run, and `reflection_candidates` and `reflection_labels` stay on disk and owner-only.
 - [O] Add `topos-node setup-models --install-ollama` to install or start Ollama on a Mac before choosing whether to download a local model.
 - [O] The in-app updater keeps the extras a node was installed with. A version-pinned install is reinstalled as `topos-node[telemetry]` (extras read from uv's receipt) instead of the bare name, which dropped the OpenTelemetry exporter on the move to 1.5.61. A bad extra name is skipped and logged; an unreadable receipt costs the extras, never the update.
