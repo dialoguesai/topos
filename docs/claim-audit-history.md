@@ -7,7 +7,7 @@ model choice, timeouts, retry limits, retrieval, or label-as-evidence settings.
 Two lazy tables share the existing `truth_` owner-only access rule:
 
 - `truth_events`: monotonic sequence, stable check ID, event kind (`attempt`,
-  `label`, `dismiss`, `skip`), UTC action time, versioned metadata JSON.
+  `label`, `dismiss`, `skip`, `correction`), UTC action time, versioned metadata JSON.
 - `truth_evidence_edges`: event sequence and child/parent check IDs, citation kind,
   and the parent's attempt, verdict, label and timestamps as observed when the
   child attempt is persisted. Repeated identical references collapse per attempt.
@@ -19,17 +19,26 @@ sequence is an ordering key, not a count: rollbacks and erasure may leave gaps.
 Attempt metadata retains existing stage timings, bounded failure classes, source,
 model, engine fingerprint, reader cap, attempt number, claim-bearing status,
 contradiction flag, label exposure and citation count. Missing timings are unknown;
-read timing does not separate model admission, loading and generation. Engine
+read timing does not separate model admission, loading and generation.
+Retrieval now reports elapsed time before the worker enters the evidence
+function and time spent in that function. These are maximums across claims,
+so subtracting them from the aggregate retrieval stage does not isolate a
+third stage. Engine
 fingerprints identify the existing engine manifest, not every installed module.
 
 Label events retain the previous and new values and the evidence assessment, but
 never notes or claim text. `true` is explicitly `owner_testimony`; it is not an
 independent corroboration or an automatic acceptance. Dismissal removes acceptance;
-skip leaves it unchanged. Attempt events say acceptance is `not_measured`.
+skip leaves it unchanged. New attempt events record the stored trust flag at the
+time of the attempt. When the existing owner-trust upgrade corrects a retained
+check, it adds a correction event with the previous verdict, resulting trust flag
+and a bounded reason. Previous event payloads and old repairs are left intact.
 
 `owner_label_citation` requires an explicit citation of an active `verified_claim`
 object linked to an inbound check. `source_record_reuse` means the source record
 has a check; it does not prove the verifier consumed that derived claim or label.
+`earlier_owner_claim_citation` names a direct `truth_checks` reference to a retained
+owner claim. It is distinct from raw-record reuse and explicit Calibrate citations.
 Parent values are snapshots at persistence, not at retrieval. Unknown/unchecked
 parents and standalone own-claim objects are not invented as verified parents.
 Self-edges remain visible for audit; cycles require graph analysis and do not
