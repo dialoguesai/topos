@@ -38,7 +38,7 @@ _DERIVED_REBUILD_TARGETS = {
     "closeness_fact_anchors", "closeness_anchors",
     "entity_mention_lineage", "mention_lineage",
     "local_sync_embeddings", "imported_ai_chat_embeddings",
-    "timeline",
+    "timeline", "owner_claim_trust",
 }
 
 

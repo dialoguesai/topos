@@ -27,6 +27,17 @@ deletes or rewrites a fact removes its keys too
 
 Everything here is deterministic recompute-from-remainder: cheap at personal
 scale and exact (no residue), unlike attempting inverse updates.
+
+Nothing to purge, by construction: where a journal entry was written
+(``journal_entries.latitude``, ``longitude``, ``location_accuracy_m``,
+``location_taken_at``; DISCLOSURE_RULES DR-77). The position lives on the
+entry's own row and in its raw retention payload only. The record handed to
+signal derivation and enrichment has it stripped
+(``ingestion.canonical_pipeline._prepare_signal_record``), and no statistic,
+embedding, index, fact or location fan-out names the columns, so deleting the
+entry (and, for the raw copy, its upstream rows) leaves no copy here.
+``tests/ingestion/test_journal_coordinates.py`` deletes an entry and scans every
+table for the values.
 """
 
 from __future__ import annotations
@@ -262,6 +273,26 @@ def ref_record_ids(refs: Any) -> List[str]:
         if parsed and parsed[1]:
             out.append(parsed[1])
     return out
+
+
+def context_refs_of(payload: Any) -> List[tuple]:
+    """``(table, record_id)`` of every record a fact was read WITH (DR-62: the turns before
+    an owner's message, ``payload["context_refs"]``), apart from the records it rests on.
+
+    They are protection-only refs. Any ONE of them withdrawn — excluded, deleted, its
+    source scrubbed — takes the whole fact out, not just the ref: the fact's description
+    may name what only that record said, so the fact's own surviving source does not keep
+    it. Nothing shows them as a source."""
+    if isinstance(payload, (str, bytes)):
+        if "context_refs" not in (payload.decode() if isinstance(payload, bytes) else payload):
+            return []
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(payload, dict):
+        return []
+    return [key for key in (ref_record_key(r) for r in payload.get("context_refs") or []) if key and key[1]]
 
 
 def _delete_entity_cascade(conn: sqlite3.Connection, entity_id: str) -> Dict[str, int]:
@@ -656,20 +687,21 @@ def purge_facts_for_source(
     """
     rows = conn.execute(
         """
-        SELECT object_id, source_refs_json, object_key FROM signal_objects
+        SELECT object_id, source_refs_json, object_key, payload_json FROM signal_objects
         WHERE object_type='fact'
         """
     ).fetchall()
 
     all_ref_ids: Set[str] = set()
     parsed: List[tuple] = []
-    for object_id, refs_json, object_key in rows:
+    for object_id, refs_json, object_key, payload_json in rows:
         try:
             refs = json.loads(refs_json or "[]")
         except json.JSONDecodeError:
             refs = []
-        parsed.append((str(object_id), refs, object_key))
-        for ref in refs:
+        context = [{"table": t, "record_id": r} for t, r in context_refs_of(payload_json)]
+        parsed.append((str(object_id), refs, object_key, context))
+        for ref in [*refs, *context]:
             ref_key = ref_record_key(ref)
             if ref_key and ref_key[1]:
                 all_ref_ids.add(ref_key[1])
@@ -695,7 +727,13 @@ def purge_facts_for_source(
     # The per-fact judgement is in-memory (maps precomputed above), so the
     # batch hold covers writes only.
     with batched_writes(conn):
-        for object_id, refs, object_key in parsed:
+        for object_id, refs, object_key, context in parsed:
+            if any(_ref_is_scrubbed(r) for r in context):
+                # DR-62: a fact read with a scrubbed record goes with it (`context_refs_of`).
+                conn.execute("DELETE FROM signal_objects WHERE object_id=?", (object_id,))
+                erased_keys.add(object_key)
+                deleted += 1
+                continue
             if not refs:
                 continue
             scrubbed = [r for r in refs if isinstance(r, dict) and _ref_is_scrubbed(r)]
@@ -804,14 +842,20 @@ def close_dangling_facts(conn: sqlite3.Connection) -> int:
     """
     rows = conn.execute(
         """
-        SELECT object_id, source_refs_json FROM signal_objects
+        SELECT object_id, source_refs_json, payload_json FROM signal_objects
         WHERE valid_to IS NULL
         """
     ).fetchall()
     # Read pass first: the per-ref liveness checks are SELECTs, so they must
     # not run under the gate. Writes happen in one short gated pass below.
     to_close: List[str] = []
-    for object_id, refs_json in rows:
+    for object_id, refs_json, payload_json in rows:
+        # DR-62: ONE deleted record the fact was read with closes it (`context_refs_of`). A
+        # ref this cannot verify (None) counts as alive, as below.
+        if any(_ref_record_exists(conn, table, record_id) is False
+               for table, record_id in context_refs_of(payload_json)):
+            to_close.append(str(object_id))
+            continue
         try:
             refs = [r for r in json.loads(refs_json or "[]") if isinstance(r, dict)]
         except json.JSONDecodeError:
@@ -911,6 +955,13 @@ def sweep_orphans(conn: sqlite3.Connection) -> Dict[str, int]:
         from ..signal.derived_index import prune_orphaned_derived_embeddings
 
         out["derived_object_index"] = prune_orphaned_derived_embeddings(conn)
+        # The owner's reaction and rank on a fact (query/fact_feedback.py, DR-72) are keyed by the fact's id and by
+        # nothing else, so no sweep above can reach them. Both erasure flows end here after deleting fact rows; a
+        # row left behind would keep how the owner felt, when, and which app recorded it, under an id the node no
+        # longer has. Only a fact whose row is GONE counts: a closed or superseded fact keeps its feedback.
+        from ...query.fact_feedback import forget_erased
+
+        out["fact_feedback"] = forget_erased(conn)
         commit_connection(conn)
     return out
 
@@ -1091,13 +1142,20 @@ def purge_derived_for_records(
     # withdrawn record outlives it exactly as a fact would.
     id_set = set(ids)
     rows = conn.execute(
-        "SELECT object_id, source_refs_json, object_key, object_type FROM signal_objects"
+        "SELECT object_id, source_refs_json, object_key, object_type, payload_json FROM signal_objects"
     ).fetchall()
     facts_deleted = 0
     facts_trimmed = 0
     erased_keys = set()
     with batched_writes(conn):
-        for object_id, refs_json, object_key, object_type in rows:
+        for object_id, refs_json, object_key, object_type, payload_json in rows:
+            if any(record_id in id_set for _table, record_id in context_refs_of(payload_json)):
+                # DR-62: read with a withdrawn record, so withdrawn with it (`context_refs_of`).
+                conn.execute("DELETE FROM signal_objects WHERE object_id=?", (str(object_id),))
+                if object_type == "fact":
+                    erased_keys.add(object_key)
+                facts_deleted += 1
+                continue
             try:
                 refs = json.loads(refs_json or "[]")
             except json.JSONDecodeError:

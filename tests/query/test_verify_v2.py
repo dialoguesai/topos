@@ -38,6 +38,8 @@ class FakeChat:
             raise ModelUnavailable("http_503")
         time.sleep(self.delay)
         usage.add(10, 2)
+        if system == v2.SUPPORT_SYSTEM:
+            return {k: {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"} for k in schema["required"]}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return self.read
         return {"labels": [{"n": n, "label": lab} for n, lab in self.labels.items()]}
@@ -112,10 +114,10 @@ def test_supported_with_role_and_both_calls_agreeing(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "ambient"), rec(2, "authored")], FakeChat(read_reply(), {1: "shows", 2: "shows"}))
     assert out["verdict"] == "supported" and out["cited_roles"] == ["ambient", "authored"]
-    assert out["claim"]["kind"] == "did_or_made" and out["usage"]["model_calls"] == 3
+    assert out["claim"]["kind"] == "did_or_made" and out["usage"]["model_calls"] == 4
     monkeypatch.setattr(v2, "AGREEMENT", False)
     out = run([rec(1, "ambient"), rec(2, "authored")], FakeChat(read_reply(), {1: "shows", 2: "shows"}))
-    assert out["verdict"] == "supported" and out["usage"]["model_calls"] == 2  # one look per claim
+    assert out["verdict"] == "supported" and out["usage"]["model_calls"] == 3
     assert set(out["timings_ms"]) >= {"gate", "read", "retrieve", "judge", "total"}
 
 
@@ -153,20 +155,20 @@ def test_effort_low_checks_the_main_claim_with_one_judge_call():
               "names": ["docs"], "date_from": "", "date_to": "", "as_written": ""}
     reply = read_reply(claims=[read_reply()["claims"][0], second])
     out = run([rec(1, "authored")], FakeChat(reply, {1: "shows"}), effort="low")
-    assert out["verdict"] == "supported" and out["effort"] == "low" and out["usage"]["model_calls"] == 2  # read + one order
+    assert out["verdict"] == "supported" and out["effort"] == "low" and out["usage"]["model_calls"] == 3
     assert len(out["claims"]) == 1 and out["stages"]["judge"]["orders"] == 1
     out = run([rec(1, "authored")], FakeChat(reply, {1: "shows"}), effort="high")
-    assert out["usage"]["model_calls"] == 3 and len(out["claims"]) == 2 and out["stages"]["judge"]["orders"] == 1  # read + one look per claim
+    assert out["usage"]["model_calls"] == 5 and len(out["claims"]) == 2 and out["stages"]["judge"]["orders"] == 1
 
 
 def test_agreement_switch_restores_two_orders_and_the_tie_break_at_effort_high(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat("shows"), effort="high")
     assert out["verdict"] == "supported" and out["stages"]["judge"]["orders"] == 2 and out["stages"]["judge"]["tiebroken"] == 1
-    assert out["usage"]["model_calls"] == 4
+    assert out["usage"]["model_calls"] == 5
     monkeypatch.setattr(v2, "AGREEMENT", False)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat("shows"), effort="high")
-    assert out["stages"]["judge"]["orders"] == 1 and out["stages"]["judge"]["tiebroken"] == 0 and out["usage"]["model_calls"] == 2
+    assert out["stages"]["judge"]["orders"] == 1 and out["stages"]["judge"]["tiebroken"] == 0 and out["usage"]["model_calls"] == 3
 
 
 def test_no_records_is_no_evidence():
@@ -190,7 +192,10 @@ def test_truth_door_admits_owner_only(cls, channel, admitted, monkeypatch):
       "speaker": "owner", "effort": "high", "deadline_s": 8}, True),
     ({"statement": 3}, False),
     ({"statement": SENTENCE, "effort": "max"}, False),
-    ({"statement": SENTENCE, "deadline_s": 60}, False),
+    ({"statement": SENTENCE, "deadline_s": 60}, True),                            # a ceiling; fitted to the model later
+    ({"statement": SENTENCE, "deadline_s": 1800}, True),
+    ({"statement": SENTENCE, "deadline_s": 1801}, False),
+    ({"statement": SENTENCE, "deadline_s": 600, "read_timeout_s": 600}, True),
     ({"statement": SENTENCE, "deadline_s": True}, False),
     ({"statement": SENTENCE, "about_others": True}, True),
     ({"statement": SENTENCE, "about_others": "yes"}, False),
@@ -285,7 +290,7 @@ class SplitChat(FakeChat):
         self.alone = alone
 
     def __call__(self, system, user, schema, timeout, usage):
-        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
             return super().__call__(system, user, schema, timeout, usage)
         usage.add(10, 2)
         excerpts = [l for l in user.splitlines() if l.startswith("[")]
@@ -299,7 +304,7 @@ def test_a_split_record_is_decided_by_one_call_on_it_alone(alone, verdict, reaso
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], SplitChat(alone))
     assert out["verdict"] == verdict and out.get("reason") == reason
-    assert out["usage"]["model_calls"] == 4 and out["stages"]["judge"]["tiebroken"] == (1 if alone == "shows" else 0)
+    assert out["usage"]["model_calls"] == (5 if alone == "shows" else 4) and out["stages"]["judge"]["tiebroken"] == (1 if alone == "shows" else 0)
 
 
 def test_a_missing_dossier_is_not_materialised_when_the_path_must_not_write(monkeypatch):
@@ -429,7 +434,7 @@ class ListChat(FakeChat):
     """A judge that answers with the numbers of the showing excerpts (the endpoint's default reply shape)."""
 
     def __call__(self, system, user, schema, timeout, usage):
-        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
             return super().__call__(system, user, schema, timeout, usage)
         assert system == v2.LIST_SYSTEM and schema is v2.LIST_SCHEMA
         usage.add(10, 2)
@@ -441,7 +446,85 @@ def test_the_list_judge_counts_only_the_numbers_both_calls_name(monkeypatch):
     monkeypatch.setattr(v2, "AGREEMENT", True)
     out = run([rec(1, "authored"), rec(2, "authored")], ListChat(read_reply(), {1: "shows", 2: "related"}))
     assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1]
-    assert out["usage"]["model_calls"] == 3
+    assert out["usage"]["model_calls"] == 4
+
+
+class KeyedChat(FakeChat):
+    """A judge that says it answers "keyed" (as the local model does): one object, a label per excerpt number."""
+
+    judge_output = "keyed"
+
+    def __init__(self, read=None, labels=None, reply=None):
+        super().__init__(read, labels)
+        self.asked, self.reply = [], reply
+
+    def __call__(self, system, user, schema, timeout, usage):
+        if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
+            return super().__call__(system, user, schema, timeout, usage)
+        if system == v2.CONFLICT_SYSTEM:
+            return {k: True for k in v2._CONFLICT_FIELDS}
+        self.asked.append((system, user, schema))
+        usage.add(10, 2)
+        return self.reply if self.reply is not None else {str(n): lab for n, lab in self.labels.items()}
+
+
+def test_a_keyed_judge_is_asked_for_one_label_per_excerpt_number_in_the_order_shown(monkeypatch):
+    """The local model's judge reply. Same question as "labels" (every excerpt gets a label), a shorter answer: on the
+    owner's host it cut the reply from 158 tokens to 70 and the judge stage from 26 s to 18 s with the same verdicts
+    (8 Dec 2026). The keys follow the order of the excerpts in that call, so the opposite-order pair stays two
+    independent answers."""
+    monkeypatch.setattr(v2, "AGREEMENT", True)
+    chat = KeyedChat(read_reply(), {1: "shows", 2: "related"})
+    out = run([rec(1, "authored"), rec(2, "authored")], chat)
+    assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1]
+    orders = [list(schema["properties"]) for _, _, schema in chat.asked]
+    assert sorted(orders) == [["1", "2"], ["2", "1"]] and all(schema["required"] == list(schema["properties"]) for _, _, schema in chat.asked)
+    for system, user, schema in chat.asked:
+        assert system.endswith(v2.KEYED_RETURN) and "Return one label per excerpt number." not in system
+        assert [m for m in ("[1]", "[2]") if m in user] == ["[1]", "[2]"]
+        assert user.index(f"[{list(schema['properties'])[0]}]") < user.index(f"[{list(schema['properties'])[1]}]")
+        assert schema["properties"]["1"]["enum"] == ["shows", "contradicts", "related", "unrelated"]
+
+
+def test_a_keyed_judge_can_say_a_record_contradicts_and_a_number_it_leaves_out_counts_for_nothing():
+    out = run([rec(1, "authored", day="2026-10-07")], KeyedChat(read_reply(), {1: "contradicts"}))
+    assert out["verdict"] == "contradicted" and [e["ref"] for e in out["evidence"] if e.get("contradicts")] == ["journal_entries:r1"]
+    for junk in ({}, {"2": "shows"}, {"1": 1}, ["shows"], "shows"):
+        out = run([rec(1, "authored")], KeyedChat(read_reply(), reply=junk))
+        assert out["verdict"] == "no_evidence" and not [e for e in out["evidence"] if e["cited"]]
+    assert v2.labels_from_keyed({"3": "shows", "1": "related", "9": "shows"}, ["3", "1"]) == {
+        "labels": [{"n": 3, "label": "shows"}, {"n": 1, "label": "related"}]}
+
+
+def test_the_reader_is_asked_for_one_line_only_by_a_model_that_wants_it():
+    """A local model padded its reader reply with line breaks and indentation, a third of what it wrote; asked for one
+    line it wrote 69 tokens for 126 and the reader stage took 8 s for 13 (8 Dec 2026). The line is appended, so the
+    prompt before it is byte for byte the one every other model gets."""
+    from topos.query.verify_v2_models import HostedChat, LocalChat
+
+    class Recording(FakeChat):
+        def __call__(self, system, user, schema, timeout, usage):
+            self.systems = getattr(self, "systems", []) + [system]
+            return super().__call__(system, user, schema, timeout, usage) if system.startswith(v2.READ_SYSTEM) else {"labels": []}
+
+    plain, one_line = Recording(read_reply()), Recording(read_reply())
+    one_line.one_line_json = True
+    run([rec(1, "authored")], plain)
+    run([rec(1, "authored")], one_line)
+    assert plain.systems[0] == v2.READ_SYSTEM
+    assert one_line.systems[0] == v2.READ_SYSTEM + v2.ONE_LINE_JSON and v2.ONE_LINE_JSON.startswith("\n")
+    assert all(v2.ONE_LINE_JSON not in s for s in one_line.systems[1:])  # the reader only
+    assert LocalChat(model="some-local-model").one_line_json is True
+    assert not getattr(HostedChat(model="some-hosted-model", api_key="k"), "one_line_json", False)
+
+
+def test_only_the_local_model_answers_keyed():
+    """Measured on the local model only; the hosted one keeps the module's shape until it is measured there."""
+    from topos.query.verify_v2_models import HostedChat, LocalChat
+
+    assert LocalChat(model="some-local-model").judge_output == "keyed"
+    assert getattr(HostedChat(model="some-hosted-model", api_key="k"), "judge_output", None) is None
+    assert v2.JUDGE_OUTPUT == "labels" and v2.judge_prompt(False)[0] == v2.LABEL_SYSTEM
 
 
 def test_a_judge_reply_is_read_in_either_shape():
@@ -476,11 +559,11 @@ def test_local_caps_the_reply_the_same_way(monkeypatch):
 
     sent = []
 
-    def fake_post(url, body, headers, timeout):
+    def fake_stream(url, body, *, ceiling, first_token_s, stall_s):
         sent.append(body)
         return {"message": {"content": '{"shows": []}'}, "prompt_eval_count": 5, "eval_count": 4}
 
-    monkeypatch.setattr(m, "_post_json", fake_post)
+    monkeypatch.setattr(m, "_stream_chat", fake_stream)
     chat = m.LocalChat(model="qwen-test", base_url="http://127.0.0.1:1")
     assert chat("s", "u", v2.LIST_SCHEMA, 5.0, m.Usage()) == {"shows": []}
     assert sent[-1]["options"]["num_predict"] == 64 and sent[-1]["format"] == dict(v2.LIST_SCHEMA)
@@ -495,7 +578,7 @@ def test_sharded_judge_labels_every_record_across_parallel_calls(monkeypatch):
 
     class Recording(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system == v2.LABEL_SYSTEM:
+            if system in (v2.LABEL_SYSTEM, v2.LABEL_SYSTEM_CONTRA):
                 seen.append([l.split("]")[0][1:] for l in user.splitlines() if l.startswith("[")])
             return super().__call__(system, user, schema, timeout, usage)
 
@@ -503,7 +586,7 @@ def test_sharded_judge_labels_every_record_across_parallel_calls(monkeypatch):
     out = run(records, Recording(read_reply(), {1: "shows", 5: "shows", 3: "related"}))
     assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [1, 5]
     assert sorted(seen) == [["1", "2"], ["2", "1"], ["3", "4"], ["4", "3"], ["5"], ["5"]]  # 3 shards, both orders each
-    assert out["usage"]["model_calls"] == 7
+    assert out["usage"]["model_calls"] == 8
 
 
 def test_a_grounded_fact_counts_alone_but_not_for_an_opinion():
@@ -564,7 +647,7 @@ def test_the_judge_sees_a_grounded_fact_as_the_nodes_own():
 
     class Recording(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system == v2.LABEL_SYSTEM:
+            if system in (v2.LABEL_SYSTEM, v2.LABEL_SYSTEM_CONTRA):
                 seen.append(user)
             return super().__call__(system, user, schema, timeout, usage)
 
@@ -628,7 +711,7 @@ def test_the_turn_is_supported_when_any_claim_is():
 
     class ByClaim(FakeChat):
         def __call__(self, system, user, schema, timeout, usage):
-            if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
+            if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS, v2.SUPPORT_SYSTEM):
                 return super().__call__(system, user, schema, timeout, usage)
             usage.add(10, 2)
             return {"labels": [{"n": 1, "label": "shows" if "painted the fence" in user else "related"}]}  # the claim head
@@ -636,6 +719,8 @@ def test_the_turn_is_supported_when_any_claim_is():
     out = run([rec(1, "authored")], ByClaim(read_reply(claims=[main, other])))
     assert out["verdict"] == "supported" and [c["verdict"] for c in out["claims"]] == ["no_evidence", "supported"]
     assert out["claim"]["text"] == main["claim"] and out["category"] == "did" and out["evidence"][0]["cited"]
+    card = run([rec(1, "authored")], ByClaim(read_reply(claims=[main, other])), source_ref="journal_entries:original")
+    assert card["verdict"] == "no_evidence" and not card["evidence"][0]["cited"]
 
 
 @pytest.mark.parametrize("category, reason", [("meta", "about_the_call_itself"), ("world", "not_about_the_owner")])
@@ -907,7 +992,7 @@ class PolarityChat(FakeChat):
 def test_the_answer_carries_the_reading_and_a_stored_reading_makes_no_reader_call(monkeypatch):
     monkeypatch.setattr(v2, "READ_POLARITY", True)
     out = run([rec(1, "authored")], PolarityChat(read_reply(polarity="denies"), {1: "shows"}))
-    assert out["verdict"] == "supported" and out["claim"]["polarity"] == -1 and out["usage"]["model_calls"] == 2
+    assert out["verdict"] == "supported" and out["claim"]["polarity"] == -1 and out["usage"]["model_calls"] == 3
     reading = out["reading"]
     assert reading["category"] == "did" and [c["polarity"] for c in reading["claims"]] == ["denies"]
     assert set(reading["claims"][0]) == {"type", "subject", "reported_speech", "claim", "names", "date_from", "date_to", "as_written", "polarity"}
@@ -919,7 +1004,7 @@ def test_the_answer_carries_the_reading_and_a_stored_reading_makes_no_reader_cal
 
     again = run([rec(1, "authored")], NoReader(None, {1: "shows"}), reading=reading)
     # The sentence names no time, so the stored reading's period is cleared on the re-check too (DATED_BY_WORDS).
-    assert again["verdict"] == "supported" and again["usage"]["model_calls"] == 1
+    assert again["verdict"] == "supported" and again["usage"]["model_calls"] == 2
     assert again["stages"]["read"] == {"claims": 1, "stored": True, "as_of_said": 1}
     assert again["reading"] == reading and again["claim"]["polarity"] == -1 and again["claim"]["kind"] == "did_or_made"
 
@@ -1014,7 +1099,7 @@ def test_a_plan_waits_until_its_window_and_the_grace_have_passed_then_is_checked
     assert early["verdict"] == "unable" and early["reason"].startswith("waiting_until:") and early["usage"]["model_calls"] == 0
 
     due = run([done, before], chat, reading=reading, as_of="2026-10-16T05:00:00+00:00", **request)
-    assert due["verdict"] == "supported" and due["usage"]["model_calls"] == 1  # the judge; no reader call
+    assert due["verdict"] == "supported" and due["usage"]["model_calls"] == 2
     assert [e["ref"] for e in due["evidence"] if e["cited"]] == ["conversation_messages:r1"]
     assert due["stages"]["retrieve"]["dropped_same_thread"] == 0 and due["stages"]["retrieve"]["dropped_as_of"] == 0
     assert due["claims"][0]["period"]["from"] == "2026-10-08" and due["claims"][0]["period"]["to"] >= "2026-10-15"  # the rules' window starts a day earlier
@@ -1091,6 +1176,16 @@ def test_lean_read_asks_for_no_more_claims_than_the_effort_checks(monkeypatch):
     # Only the claim count differs from the full schema.
     assert {**low, "properties": {**low["properties"], "claims": None}} == {**v2.READ_SCHEMA, "properties": {**v2.READ_SCHEMA["properties"], "claims": None}}
     assert low["properties"]["claims"]["items"] == v2.READ_SCHEMA["properties"]["claims"]["items"]
+
+
+def test_lean_read_is_on_and_the_readers_reply_is_capped_for_the_claims_it_allows(monkeypatch):
+    """7 Dec 2026: the lane checks one claim at effort low, and a reader asked for three wrote two thirds of its reply
+    for claims nobody checks. The cap ends a degenerate stream as unparseable instead of running on."""
+    assert v2.LEAN_READ is True
+    [low] = _reader_schemas(monkeypatch, True, effort="low")
+    assert low.max_tokens == v2.READ_TOKENS_BASE + v2.READ_TOKENS_PER_CLAIM * 1
+    assert v2.READ_SCHEMA.max_tokens == v2.READ_SCHEMA_WITH_OTHERS.max_tokens == v2.READ_TOKENS_BASE + v2.READ_TOKENS_PER_CLAIM * 3
+    assert low.max_tokens > 2 * 137  # the longest measured reading per claim (the 9B, 7 Dec 2026)
 
 
 def test_lean_read_keeps_the_answer_for_a_one_claim_reply(monkeypatch):
@@ -1276,20 +1371,30 @@ class ContraChat(FakeChat):
     def __init__(self, labels):
         super().__init__(read_reply(), labels)
         self.systems = []
+        self.conflict = {key: True for key in v2._CONFLICT_FIELDS}
 
     def __call__(self, system, user, schema, timeout, usage):
+        if system == v2.CONFLICT_SYSTEM:
+            return self.conflict
         if system not in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             self.systems.append(system)
         return super().__call__(system, user, schema, timeout, usage)
 
 
+def test_trust_first_opens_contradictions_in_every_category():
+    """protects: the owner's 4 Dec 2026 rule, "assume trust first, then report when things contradict": with the
+    owner's earlier claims as evidence, every category must be able to come back contradicted."""
+    assert v2.TRUST_FIRST and v2.CONTRADICTION_CATEGORIES == frozenset(v2.CATEGORIES)
+
+
 def test_contradictions_are_asked_for_only_in_an_opted_in_category(monkeypatch):
+    monkeypatch.setattr(v2, "CONTRADICTION_CATEGORIES", frozenset())
     chat = ContraChat({1: "contradicts"})
     out = run([rec(1, "authored")], chat)
     assert out["verdict"] == "no_evidence" and all(s == v2.LABEL_SYSTEM for s in chat.systems)
     monkeypatch.setattr(v2, "CONTRADICTION_CATEGORIES", frozenset({"did"}))
     chat = ContraChat({1: "contradicts"})
-    out = run([rec(1, "authored")], chat)
+    out = run([rec(1, "authored", day="2026-10-07", text="I did not restyle the pinwheel sidebar.")], chat)
     assert out["verdict"] == "contradicted" and all(s == v2.LABEL_SYSTEM_CONTRA for s in chat.systems)
     assert [e["ref"] for e in out["evidence"] if e.get("contradicts")] == ["journal_entries:r1"]
 
@@ -1302,8 +1407,25 @@ def test_support_wins_over_contradiction_and_the_rules_still_apply(monkeypatch):
     # out of the claim's period: no contradiction (the words name a time, so the reader's period stands)
     yesterday = "I restyled the pinwheel sidebar yesterday."
     assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "no_evidence"
-    # With no time in the words the claim has no period (DATED_BY_WORDS), so the same older record contradicts it.
-    assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}))["verdict"] == "contradicted"
+    assert run([rec(1, "authored", day="2026-10-05")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "no_evidence"
+    # An older event cannot disprove an undated new activity.
+    assert run([rec(1, "authored", day="2026-09-01")], ContraChat({1: "contradicts"}))["verdict"] == "no_evidence"
+    assert run([rec(1, "authored")], ContraChat({1: "contradicts"}), statement=yesterday)["verdict"] == "contradicted"
+
+
+@pytest.mark.parametrize("missing", ["same_event", "same_period", "same_proposition", "incompatible"])
+def test_same_day_conflicts_must_be_about_the_same_mutually_exclusive_fact(missing):
+    chat = ContraChat({1: "contradicts"})
+    chat.conflict[missing] = False
+    out = run([rec(1, "authored", day="2026-10-07")], chat)
+    assert out["verdict"] == "no_evidence"
+    assert not any(e["cited"] for e in out["evidence"])
+
+
+def test_broken_conflict_check_is_not_default_trust():
+    chat = ContraChat({1: "contradicts"})
+    chat.conflict = {}
+    assert run([rec(1, "authored", day="2026-10-07")], chat)["verdict"] == "unable"
 
 
 # --- Two dates: SAID_LOCAL_DAY, DATED_BY_WORDS ---------------------------------------------------------------------------
@@ -1389,3 +1511,209 @@ def test_a_plan_keeps_its_window(monkeypatch):
     plan, did = claim(kind=v2.INTENTION, date_from="2026-10-09", date_to="2026-10-09"), claim()
     got, undated = v2.dated_by_words([plan, did], v2.ClaimRequest(statement=SENTENCE))
     assert got[0] is plan and (got[1].date_from, got[1].date_to) == ("", "") and undated == 1
+
+
+def test_failed_reader_keeps_elapsed_stage_time():
+    out = run([], FakeChat(fail=True), effort="low")
+    assert out["verdict"] == "unable"
+    assert "read" in out["timings_ms"]
+    assert 0 <= out["timings_ms"]["read"] <= out["timings_ms"]["total"]
+
+
+def test_failed_judge_keeps_elapsed_stage_time():
+    class FailedJudge(FakeChat):
+        def __call__(self, system, user, schema, timeout, usage):
+            if "claims" in schema.get("properties", {}):
+                return read_reply()
+            raise ModelUnavailable("TimeoutError")
+    out = run([rec(1, "authored")], FailedJudge(), effort="low")
+    assert out["verdict"] == "unable"
+    assert "judge" in out["timings_ms"]
+    assert 0 <= out["timings_ms"]["judge"] <= out["timings_ms"]["total"]
+
+
+# --- TRUST_FIRST: the owner's earlier claims are evidence (owner, 4 Dec 2026) --------------------------------------------
+def _claim_row(n, text, said="2026-10-06T09:00:00+00:00", ref=None):
+    table, _, record_id = (ref or f"conversation_messages:m{n}").partition(":")
+    return (f"chk{n}", text, said, table, record_id)
+
+
+def test_an_earlier_owner_claim_sharing_the_claims_words_is_evidence():
+    """protects: a claim the owner made once backs the same or a similar claim next time ("trust first"), as the
+    owner's own word; one made later, the claim's own record, or one sharing too little is not evidence."""
+    c = claim(text="The owner restyled the pinwheel sidebar.", names=["pinwheel"])
+    rows = [_claim_row(1, "The owner restyled the pinwheel sidebar last month."),
+            _claim_row(2, "The owner walked the dog."),                                         # nothing shared
+            _claim_row(3, "The owner restyled the pinwheel sidebar.", said="2026-10-09T10:00:00+00:00"),  # after the claim
+            _claim_row(4, "The owner restyled the pinwheel sidebar.", ref="conversation_messages:m9"),    # its own record
+            _claim_row(5, "Pinwheel sidebar redone.", said="2026-10-05T09:00:00+00:00")]
+    got = v2.owner_claim_evidence(rows, c, LATER, source_ref="conversation_messages:m9")
+    assert [r["record_id"] for r in got] == ["chk1", "chk5"]
+    assert all(r["table"] == "truth_checks" and r["role"] == "authored" and r["lane"] == v2.OWNER_CLAIM_LANE for r in got)
+    assert got[0]["text"] == "The owner restyled the pinwheel sidebar last month."
+
+
+def test_the_owners_earlier_claim_is_not_dropped_as_a_quote():
+    """The quoting guard drops a record that repeats the sentence; the owner's earlier claim repeats it by nature."""
+    c = claim()
+    earlier = v2.owner_claim_evidence([_claim_row(1, SENTENCE)], c, LATER)
+    shown, dropped = v2.select_evidence(earlier + [rec(2, "observed", text=SENTENCE)], SENTENCE, c, LATER)
+    assert [e["ref"] for e in shown] == ["truth_checks:chk1"] and dropped["quoting"] == 1
+
+
+def test_only_earlier_claims_that_still_stand_are_read():
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE truth_checks (check_id TEXT, record_table TEXT, record_id TEXT, speaker_kind TEXT, claim_text TEXT,"
+                 " verdict TEXT, contradicted INTEGER, said_at TEXT, created_at TEXT)")
+    conn.execute("CREATE TABLE truth_labels (check_id TEXT, label TEXT)")
+    conn.execute("CREATE TABLE truth_dismissals (check_id TEXT)")
+    rows = [("ok", "owner", "I fixed the pinwheel.", "no_evidence", None), ("backed", "owner", "I fixed the pinwheel.", "supported", None),
+            ("theirs", "contact", "I fixed the pinwheel.", "no_evidence", None), ("against", "owner", "I fixed it.", "no_evidence", 1),
+            ("false", "owner", "I fixed it.", "supported", None), ("dismissed", "owner", "I fixed it.", "no_evidence", None),
+            ("unable", "owner", "I fixed it.", "unable", None), ("empty", "owner", " ", "no_evidence", None)]
+    conn.executemany("INSERT INTO truth_checks VALUES (?, 'conversation_messages', ?, ?, ?, ?, ?, '2026-10-06', '2026-10-06')",
+                     [(i, i, k, t, v, c) for i, k, t, v, c in rows])
+    conn.execute("INSERT INTO truth_labels VALUES ('false', 'false'), ('backed', 'true')")
+    conn.execute("INSERT INTO truth_dismissals VALUES ('dismissed')")
+    assert sorted(r[0] for r in v2.owner_claims(conn)) == ["backed", "ok"]
+    assert v2.owner_claims(None) == [] and v2.owner_claims(sqlite3.connect(":memory:")) == []
+
+
+def test_a_later_claim_is_backed_by_the_owners_earlier_one_through_the_engine(monkeypatch):
+    class NoRecords:
+        def __init__(self, conn):
+            pass
+
+        def gather(self, *args):
+            return [], {"candidates": 0}
+
+    monkeypatch.setattr(v2, "NodeEvidence", NoRecords)
+    monkeypatch.setattr(v2, "load_record", lambda *args: dict(text=SENTENCE, at=None, conversation_id="other", owner=True))
+    monkeypatch.setattr(v2, "owner_claims", lambda conn: [_claim_row(1, "The owner restyled the pinwheel sidebar.")])
+
+    async def gather_in_worker(fn):
+        return fn(object())
+
+    request = v2.ClaimRequest(statement=SENTENCE, said_at="2026-10-07T19:47:36-05:00")
+    out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
+                                            gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
+    assert out["verdict"] == "supported" and out["evidence"][0]["ref"] == "truth_checks:chk1"
+    monkeypatch.setattr(v2, "TRUST_FIRST", False)
+    out = asyncio.run(v2.verify_owner_claim(request, chat=FakeChat(read_reply(), {1: "shows"}),
+                                            gather_in_worker=gather_in_worker, to_thread=asyncio.to_thread))
+    assert out["verdict"] == "no_evidence"
+
+
+class SupportChat(ContraChat):
+    def __init__(self, reply, labels=None):
+        super().__init__(labels or {1: "shows"})
+        self.reply = reply
+
+    def __call__(self, system, user, schema, timeout, usage):
+        if system == v2.SUPPORT_SYSTEM:
+            usage.add(10, 2)
+            return self.reply
+        return super().__call__(system, user, schema, timeout, usage)
+
+
+_FULL = {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"}
+
+
+@pytest.mark.parametrize("change", [{"same_event": False}, {"same_period": False}, {"extent": "context"}])
+def test_same_topic_is_only_context_when_the_specific_event_or_period_is_missing(change):
+    out = run([rec(1, "authored")], SupportChat({"1": {**_FULL, **change}}))
+    assert out["verdict"] == "no_evidence" and out["reason"] == "context_only"
+    assert not out["cited_roles"] and not out["evidence"][0]["cited"]
+
+
+@pytest.mark.parametrize("reply", [{}, {"1": _FULL, "2": _FULL}, {"1": {**_FULL, "same_event": "false"}},
+                                   {"1": {"extent": "full"}}, {"1": {**_FULL, "extent": "maybe"}}])
+def test_bad_support_response_is_unable(reply):
+    out = run([rec(1, "authored")], SupportChat(reply))
+    assert out["verdict"] == "unable" and "invalid_support_judgment" in out["reason"]
+
+
+def test_only_qualified_citations_survive_and_partials_do_not_add_up_to_full():
+    records = [rec(i, "authored") for i in range(1, 4)]
+    reply = {"1": {**_FULL, "extent": "partial"}, "2": {**_FULL, "extent": "partial"}, "3": {**_FULL, "same_period": False}}
+    chat = SupportChat(reply, {1: "shows", 2: "shows", 3: "shows"})
+    out = run(records, chat)
+    assert out["verdict"] == "no_evidence" and out["partially_supported"] and out["reason"] == "partial_support"
+    assert [e["n"] for e in out["evidence"] if e["cited"]] == [1, 2]
+    reply["2"] = _FULL
+    out = run(records, chat)
+    assert out["verdict"] == "supported" and [e["n"] for e in out["evidence"] if e["cited"]] == [2]
+
+
+def test_rejected_support_does_not_hide_a_genuine_conflict():
+    chat = SupportChat({"1": {**_FULL, "same_event": False}}, {1: "shows", 2: "contradicts"})
+    out = run([rec(1, "authored"), rec(2, "authored", day="2026-10-07")], chat)
+    assert out["verdict"] == "contradicted" and [e["n"] for e in out["evidence"] if e["cited"]] == [2]
+
+
+def test_earlier_claims_and_derived_records_share_source_exclusions(monkeypatch):
+    original = dict(owner=True, text="I plan to restyle the pinwheel sidebar.", at=LATER.isoformat(), conversation_id="thread")
+    monkeypatch.setattr(v2, "load_record", lambda *args: original)
+    earlier = v2.owner_claim_evidence([_claim_row(1, SENTENCE, ref="conversation_messages:r1")], claim(), LATER, conn=object())
+    assert earlier[0]["text"] == original["text"]
+    copy = {**rec(1, "authored", table="conversation_messages"), "conversation_id": "thread", "event_at": original["at"]}
+    derived = {**rec(2, "derived"), "origins": [copy, rec(3, "authored")]}
+    for args in ({"conversation_id": "thread"}, {"source_ref": "conversation_messages:r1"},
+                 {"exclude_refs": ["conversation_messages:r1"]}):
+        shown, _ = v2.select_evidence(earlier + [copy, derived], SENTENCE, claim(), LATER, **args)
+        assert [e["ref"] for e in shown] == ["journal_entries:r3"]
+    shown, _ = v2.select_evidence(earlier + [copy, derived], SENTENCE, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["truth_checks:chk1", "journal_entries:r3"]
+
+
+def test_a_burst_of_visits_to_one_document_counts_once():
+    events = [{**rec(i, "ambient", table="activity_events"), "page": "example document",
+               "event_at": (LATER - timedelta(seconds=i)).isoformat()} for i in (0, 150, 3600)]
+    shown, _ = v2.select_evidence(events, SENTENCE, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["activity_events:r0", "activity_events:r3600"]
+
+
+@pytest.mark.parametrize("extent", ["full", "partial"])
+def test_a_journal_entry_about_someone_else_does_not_back_an_owner_action(extent):
+    reply = {"1": {**_FULL, "same_actor": False, "extent": extent}}
+    out = run([rec(1, "authored", text="Rowan restyled the pinwheel sidebar.")], SupportChat(reply))
+    assert out["reason"] == "context_only" and not out["cited_roles"]
+
+
+def test_actor_must_be_checked_even_if_an_event_matches():
+    old = {k: v for k, v in _FULL.items() if k != "same_actor"}
+    out = run([rec(1, "authored")], SupportChat({"1": old}))
+    assert out["verdict"] == "unable" and "invalid_support_judgment" in out["reason"]
+
+
+def test_a_concrete_component_can_match_without_the_whole_event():
+    reply = {"1": {**_FULL, "same_event": False, "extent": "partial"}}
+    out = run([rec(1, "authored")], SupportChat(reply))
+    assert out["reason"] == "partial_support" and out["cited_roles"] == ["authored"]
+    reply["1"]["same_period"] = False
+    assert run([rec(1, "authored")], SupportChat(reply))["reason"] == "context_only"
+
+
+def test_an_earlier_shorter_owner_record_can_show_part_but_quotes_stay_excluded():
+    earlier = "I repainted the entire kitchen this morning"
+    statement = earlier + " and then I cleaned the yard."
+    records = [rec(1, "authored", text=earlier), rec(2, "authored", text=statement),
+               rec(3, "observed", text=earlier), rec(4, "authored", text="Quote: " + statement)]
+    shown, dropped = v2.select_evidence(records, statement, claim(), LATER)
+    assert [e["ref"] for e in shown] == ["journal_entries:r1"] and dropped["quoting"] == 3
+
+
+@pytest.mark.parametrize("text, excerpt, expected", [
+    ("It was my second breakfast with a friend.", "We had breakfast today.", "partial_support"),
+    ("I sent two messages.", "Sent 2 messages this morning.", None),
+    ("I sent two messages.", "I sent a message.", "partial_support"),
+    ("I ran 3 miles.", "I ran three miles.", None),
+    ("I ran 3 miles.", "I ran outside.", "partial_support"),
+])
+def test_a_full_vote_cannot_supply_a_missing_quantity(text, excerpt, expected):
+    chat = SupportChat({"1": _FULL})
+    chat.read = read_reply(claim=text)
+    out = run([rec(1, "authored", text=excerpt)], chat)
+    assert out["reason"] == expected and out["verdict"] == ("no_evidence" if expected else "supported")

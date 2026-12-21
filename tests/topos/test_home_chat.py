@@ -271,7 +271,7 @@ def test_relay_answers_the_refusal_without_the_catch_all(handler_conn, caplog):
             sent.append(json.loads(message))
 
     client = ControlPlaneClient(
-        control_plane_url="ws://example/ws/engine",
+        control_plane_url="ws://127.0.0.1/ws/engine",
         api_key="test-key",
         handler=handle_get_home_chat_session,
         verify_ssl=False,

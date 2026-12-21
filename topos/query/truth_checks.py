@@ -8,7 +8,8 @@ its ``created_at``, and ``attempts`` / ``read_timeout_s`` / ``checked_at`` say h
 one ran. ``engine_version`` / ``engine_sha16`` stamp every row with the engine build of its last check. ``truth_labels`` holds the owner's
 judgement of a claim (true / partly / false and an optional note), one per check; a new submit replaces it. Both
 are created lazily on first write, as ``ai_chat_message_facets`` is, so a node that never turns the lane on keeps
-neither (no migration). Both are in ``data_explorer_tables.OWNER_ONLY_TABLES``: the legacy table tools serve them to
+neither (no migration). Forward audit events and citation edges are described in
+``docs/claim-audit-history.md``; historical checks are never backfilled as new events. Both are in ``data_explorer_tables.OWNER_ONLY_TABLES``: the legacy table tools serve them to
 the owner's own app only.
 
 A label also writes one ``verified_claim`` signal object (dimension ``memory``) with the label as its confidence
@@ -26,13 +27,15 @@ owner deleted since stops appearing.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import statistics
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from ..storage.db.write_gate import commit_connection, with_db_write
+from . import truth_audit
+from ..storage.db.write_gate import batched_writes, commit_connection, with_db_write
 
 CHECKS_TABLE = "truth_checks"
 LABELS_TABLE = "truth_labels"
@@ -56,6 +59,35 @@ SKIP_REASONS = ("dont_know", "unclear_claim", "need_context", "not_now")
 #: before their source was known.
 LANE_DAILY_TABLE = "truth_lane_daily"
 LANE_COUNTS = ("queued", "gated", "checked", "deferred", "skipped", "paused")
+#: Records whose check the machine could not finish (owner, 7 Dec 2026: "a timeout never loses work"). A check that
+#: ends on the host (no load, no first token, tokens stopped, the deadline, the host gone) is not stored and spends no
+#: attempt: the record is held here and owed again at ``retry_at``, even once it is older than the lane's window. The
+#: row goes when a check of the record is stored, or the record is no longer one the lane checks.
+DEFERRED_TABLE = "truth_deferred"
+#: The first wait after a deferral, doubled for each one after, never more than DEFER_MAX_S.
+DEFER_BASE_S = 600
+DEFER_MAX_S = 6 * 3600
+#: ``model_unavailable:<cause>`` causes that are the machine's, not the model's: the host did not load the model,
+#: send a first token, keep sending, or answer at all, or the request ran out of time. A 5xx from the host is the
+#: machine's too (Ollama answers 500 when a model does not fit). A 4xx (an unknown model), an unparseable or
+#: non-object reply and the wallet's causes are not.
+MACHINE_CAUSES = frozenset({"deadline", "TimeoutError", "timeout", "load_timeout", "stalled", "stream_error", "URLError",
+                            "IncompleteRead", "RemoteDisconnected", "ConnectionResetError", "ConnectionAbortedError",
+                            "ConnectionRefusedError", "BrokenPipeError", "OSError"})
+#: ``operational:<class>`` causes that are the machine's: the node's own database busy or slow under the check.
+MACHINE_OPERATIONAL = frozenset({"TimeoutError", "OperationalError"})
+
+
+def machine_caused(reason: Any) -> bool:
+    """Whether an ``unable`` reason is the machine's (see MACHINE_CAUSES): such a check is deferred, not stored, and a
+    stored row with such a reason (from builds before deferral) is checked again past MAX_ATTEMPTS."""
+    text = str(reason or "")
+    if text == "deadline":
+        return True
+    kind, _, cause = text.partition(":")
+    if kind == "model_unavailable":
+        return cause in MACHINE_CAUSES or (cause.startswith("http_5") and cause[5:].isdigit())
+    return kind == "operational" and cause in MACHINE_OPERATIONAL
 #: Which cards the owner sees by default: their own claims (the lane checks only those from step 1 on; contacts'
 #: claims checked by earlier builds stay stored and appear with ``speakers: "all"``).
 CARD_SPEAKERS = ("owner", "all")
@@ -75,6 +107,10 @@ MAX_NOTE_CHARS = 1000
 #: conversation rows) and transcript segments that are someone's speech; an ``ambient`` segment (a YouTube caption,
 #: a room the owner only overheard) is nobody's statement to the owner and is not checked.
 CONVERSATION_SOURCE_IDS = {"imessage": ("imessage",), "signal": ("signal",), "transcripts": ("voxterm_transcripts",)}
+#: The parser every voice-transcript source shares: VoxTerm's own source and any connector-declared source that sends
+#: its shape (``ingestion/parsers/voxterm_parser.py``). An installed source with this parser is a ``transcripts``
+#: source too; before this, only the literal ``voxterm_transcripts`` was, and an app's transcript was never checked.
+TRANSCRIPT_PARSER_ID = "voxterm.transcript.v1"
 #: Checked table -> (id column, time column, conversation column or None).
 CHECKED_TABLES = {
     "conversation_messages": ("message_id", "event_at", "conversation_id"),
@@ -143,7 +179,17 @@ _DDL = (
         paused INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, source)
     )""",
-)
+    f"""CREATE TABLE IF NOT EXISTS {DEFERRED_TABLE} (
+        record_table TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        cause TEXT,
+        deferrals INTEGER NOT NULL DEFAULT 1,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL,
+        retry_at TEXT NOT NULL,
+        PRIMARY KEY (record_table, record_id)
+    )""",
+) + truth_audit.DDL
 #: Columns added after 1.5.19 shipped the table: added in place, on first use, to a table an earlier build created
 #: (the table itself was created lazily, with no migration, so its columns are too). ``attempts`` counts the checks
 #: of the record (1 for every row stored before retries existed); ``read_timeout_s`` is the reader cap the last check
@@ -170,7 +216,9 @@ _DDL = (
 _ADDED_COLUMNS = (("attempts", "INTEGER NOT NULL DEFAULT 1"), ("read_timeout_s", "REAL"), ("checked_at", "TEXT"),
                   ("engine_version", "TEXT"), ("engine_sha16", "TEXT"), ("contradicted", "INTEGER"),
                   ("reading_json", "TEXT"), ("polarity", "INTEGER"), ("claim_key", "TEXT"), ("said_at", "TEXT"),
-                  ("group_override", "TEXT"), ("owner_labels_shown", "INTEGER"), ("due_at", "TEXT"))
+                  ("group_override", "TEXT"), ("owner_labels_shown", "INTEGER"), ("due_at", "TEXT"),
+                  # TRUST_FIRST (verify_v2): 1 = an owner claim nothing backed or went against, taken as true.
+                  ("trusted", "INTEGER"))
 WAITING = "waiting_until:"  # the reason prefix of a plan's placeholder row
 #: Added to ``truth_labels`` by step 1: whether the owner says the cited evidence shows the claim (1 / 0; NULL when not
 #: asked: the card was not "backed", or the owner did not answer).
@@ -203,7 +251,7 @@ def _missing_columns(conn: sqlite3.Connection) -> List[Tuple[str, str, str]]:
 def ensure_tables(conn: sqlite3.Connection) -> None:
     """Create the tables on first use, and add the later tables and columns to what an earlier build created. The
     probes are reads, so a node that has everything takes no write gate."""
-    if (tables_present(conn) and all(_present(conn, t) for t in (DISMISSALS_TABLE, SKIPS_TABLE, LANE_DAILY_TABLE))
+    if (tables_present(conn) and all(_present(conn, t) for t in (DISMISSALS_TABLE, SKIPS_TABLE, LANE_DAILY_TABLE, DEFERRED_TABLE, truth_audit.EVENTS, truth_audit.EDGES))
             and not _missing_columns(conn)):
         return
     with with_db_write():
@@ -310,15 +358,50 @@ def _contact_name(conn: sqlite3.Connection, sender_id: str, cache: Dict[str, Opt
     return cache[sender_id]
 
 
-def truth_source(table: str, row: Dict[str, Any]) -> Optional[str]:
-    """Which truth source a checked row belongs to, or None when the lane does not check it."""
+def installed_transcript_source_ids(conn: Optional[sqlite3.Connection]) -> Tuple[str, ...]:
+    """The installed, active sources whose definition names the transcript parser. Empty without a connection or the
+    installs table; never raises."""
+    if conn is None or not _present(conn, "source_runtime_installs"):
+        return ()
+    try:
+        rows = conn.execute(
+            "SELECT source_id, source_definition_json FROM source_runtime_installs"
+            " WHERE is_active = 1 AND status IN ('installed', 'active', 'ready')"
+        ).fetchall()
+    except sqlite3.Error:
+        return ()
+    found = set()
+    for source_id, definition in rows:
+        try:
+            payload = json.loads(definition) if isinstance(definition, str) else (definition or {})
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("parser_id") == TRANSCRIPT_PARSER_ID and source_id:
+            found.add(str(source_id))
+    return tuple(sorted(found))
+
+
+def conversation_source_ids(name: str, conn: Optional[sqlite3.Connection] = None) -> Tuple[str, ...]:
+    """The ``conversation_messages`` source ids a truth source covers, installed transcript sources included."""
+    ids = CONVERSATION_SOURCE_IDS.get(name, ())
+    if name == "transcripts":
+        ids = tuple(dict.fromkeys(ids + installed_transcript_source_ids(conn)))
+    return ids
+
+
+def truth_source(table: str, row: Dict[str, Any], conn: Optional[sqlite3.Connection] = None) -> Optional[str]:
+    """Which truth source a checked row belongs to, or None when the lane does not check it. Without ``conn`` an
+    installed transcript source is not recognised."""
     if table == "journal_entries":
         return "journal"
     if table == "transcript_segments":
         return "transcripts" if str(row.get("actor_role") or "ambient") != "ambient" else None
     if table == "conversation_messages":
         source_id = str(row.get("source_id") or "")
-        return next((name for name, ids in CONVERSATION_SOURCE_IDS.items() if source_id in ids), None)
+        found = next((name for name, ids in CONVERSATION_SOURCE_IDS.items() if source_id in ids), None)
+        if found is None and source_id and source_id in installed_transcript_source_ids(conn):
+            return "transcripts"
+        return found
     return None
 
 
@@ -332,7 +415,7 @@ def load_record(conn: sqlite3.Connection, table: str, record_id: str,
     row = _row(conn, table, id_column, record_id)
     if row is None:
         return None
-    source = truth_source(table, row)
+    source = truth_source(table, row, conn)
     if source is None:
         return None
     owner = _owner_row(table, row)
@@ -390,9 +473,80 @@ def previous_turns(conn: sqlite3.Connection, record: Dict[str, Any], limit: int 
     return turns
 
 
+def synthetic_delivery(text: str) -> bool:
+    """TOPOS delivery probes have both a machine marker and a synthetic canary declaration."""
+    return bool(re.search(r"\bTOPOS-P0-\d{8}-\d{4}\b", text, re.I)
+                and re.search(r"\bsynthetic\b[^\n]{0,80}\bcanary\b", text, re.I))
+
+
+def trust_repairs(conn: sqlite3.Connection) -> Dict[str, str]:
+    """Pending automatic corrections. Never decide a disputed claim or replace an owner decision."""
+    if not tables_present(conn):
+        return {}
+    dismissed, join = _dismissal_join(conn)
+    corrections = {}
+    rows = conn.execute(
+        f"SELECT c.check_id, c.claim_text, c.verdict, c.contradicted, c.trusted, c.cited_refs_json, "
+        f"c.reason, c.record_table, c.record_id, c.due_at FROM {CHECKS_TABLE} c "
+        f"LEFT JOIN {LABELS_TABLE} l ON l.check_id=c.check_id{join} "
+        f"WHERE c.speaker_kind='owner' AND c.verdict!='not_checkable' AND l.check_id IS NULL "
+        f"AND {dismissed} IS NULL AND (c.claim_text LIKE '%TOPOS-P0-%' OR "
+        f"(c.verdict='no_evidence' AND NOT COALESCE(c.trusted,0) AND NOT COALESCE(c.contradicted,0)) "
+        f"OR c.source='journal')")
+    for cid, text, verdict, against, trusted, refs, reason, table, rid, due in rows:
+        record = load_record(conn, table, rid)
+        if not record or not record["owner"]:
+            continue
+        if synthetic_delivery(record["text"]) or synthetic_delivery(text or ""):
+            corrections[cid] = "synthetic_delivery"
+        elif (verdict == "no_evidence" and not trusted and not against and (text or "").strip()
+              and not due and reason not in ("contradicted", "partial_support") and not str(reason or "").startswith("waiting_until:")
+              and (refs or "[]").strip() == "[]"):
+            corrections[cid] = "trust"
+    return corrections
+
+
+def repair_trust(conn: sqlite3.Connection) -> Dict[str, int]:
+    """Local upgrade. Retain the record and check for deduplication, never create personal labels."""
+    if not tables_present(conn):
+        return {}
+    ensure_tables(conn)
+    with batched_writes(conn):
+        # Acquire SQLite's writer reservation before selecting unreviewed rows.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        changes = trust_repairs(conn)
+        for cid, action in changes.items():
+            if action == "trust":
+                conn.execute(f"UPDATE {CHECKS_TABLE} SET trusted=1 WHERE check_id=?", (cid,))
+            else:
+                conn.execute(f"UPDATE {CHECKS_TABLE} SET verdict='not_checkable', reason='not_checkable:synthetic_delivery', "
+                             "trusted=NULL, contradicted=NULL, cited_refs_json='[]' WHERE check_id=?", (cid,))
+    return {k: sum(a == k for a in changes.values()) for k in ("synthetic_delivery", "trust")}
+
+
 def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optional[Dict[str, Any]]:
     """A cited record's own text and source, read now; None when it no longer exists."""
-    if table in ("signal_objects", "verified_claim"):  # an owner label cited as evidence (verify_v2.LABELS_AS_EVIDENCE)
+    if table == CHECKS_TABLE:
+        earlier = _row(conn, CHECKS_TABLE, "check_id", record_id)
+        if not earlier or earlier["speaker_kind"] != "owner":
+            return None
+        original = load_record(conn, earlier["record_table"], earlier["record_id"])
+        if not original or not original["owner"]:
+            return None
+        return {"text": original["text"], "source": "Earlier claim"}
+    if table == "derived":
+        # Older retrieval rows lost their table name. Resolve only unambiguous references
+        # in the owner evidence sources. Never guess among colliding record IDs.
+        matches = [_cited_text(conn, name, record_id) for name in (
+            "conversation_messages", "journal_entries", "ai_chat_messages", "activity_events",
+            "transcript_segments", "location_events", "signal_objects")]
+        entity = _row(conn, "entities", "entity_id", record_id)
+        if entity:
+            matches.append({"source": "Entity", "text": str(entity.get("canonical_name") or "")})
+        live = [match for match in matches if match is not None]
+        return live[0] if len(live) == 1 else {"source": "derived", "text": ""}
+    if table in ("signal_objects", "verified_claim"):
         found = _row(conn, "signal_objects", "object_id", record_id)
         if found is None:
             return None
@@ -400,8 +554,16 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
             payload = json.loads(found.get("payload_json") or "{}")
         except ValueError:
             payload = {}
-        text = next((str(payload.get(k)) for k in ("object_value", "claim", "summary_text", "text")
-                     if isinstance(payload, dict) and payload.get(k)), "")
+        text = next((payload[k] for k in ("quote", "object_value", "claim", "summary_text", "text", "goal_text")
+                     if isinstance(payload, dict) and isinstance(payload.get(k), str) and payload[k].strip()), "")
+        if text.startswith("{"):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                text = next((value[k] for k in ("activity", "text", "description", "value", "item")
+                             if isinstance(value.get(k), str)), "")
         return {"text": text, "source": str(found.get("object_type") or "derived")}
     from ..storage.adapters.sqlite.stores import _NATIVE_ID_COL
 
@@ -412,7 +574,9 @@ def _cited_text(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
     if found is None:
         return None
     column = next((c for c in _TEXT_COLUMNS if found.get(c)), None)
-    source = truth_source(table, found) or str(found.get("source_id") or "") or table
+    if not column and table == "location_events":
+        column = "place_name"
+    source = truth_source(table, found, conn) or str(found.get("source_id") or "") or table
     return {"text": str(found.get(column) or "") if column else "", "source": source}
 
 
@@ -432,20 +596,22 @@ def record_check(conn: sqlite3.Connection, check: Dict[str, Any]) -> Optional[st
         raise TruthRequestError("invalid_check")
     check_id = uuid.uuid4().hex
     created = now_utc()
-    with with_db_write():
+    with batched_writes(conn):
         cursor = conn.execute(
             f"INSERT OR IGNORE INTO {CHECKS_TABLE} (check_id, record_table, record_id, conversation_id, source, "
             "speaker_kind, week, category, claim_text, verdict, reason, cited_refs_json, effort, model, latency_ms, "
             "created_at, attempts, read_timeout_s, checked_at, engine_version, engine_sha16, contradicted, "
-            "reading_json, polarity, claim_key, said_at, owner_labels_shown, due_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "reading_json, polarity, claim_key, said_at, owner_labels_shown, due_at, trusted) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (check_id, check["record_table"], check["record_id"], check.get("conversation_id"), check["source"],
              check["speaker_kind"], iso_week(created), check.get("category"), check.get("claim_text"),
              check["verdict"], check.get("reason"), json.dumps(check.get("cited_refs") or []), check.get("effort"),
              check.get("model"), check.get("latency_ms"), created.isoformat(), check.get("read_timeout_s"),
              created.isoformat(), check.get("engine_version"), check.get("engine_sha16"),
-             1 if check.get("contradicted") else None, *_reading_columns(check)),
+             1 if check.get("contradicted") else None, *_reading_columns(check), 1 if check.get("trusted") else None),
         )
+        if cursor.rowcount:
+            truth_audit.append(conn, check_id, "attempt", created.isoformat(), check=check)
         commit_connection(conn)
     return check_id if cursor.rowcount else None
 
@@ -502,12 +668,12 @@ def check_state(conn: sqlite3.Connection, table: str, record_id: str) -> Optiona
 def recheck_reason(state: Optional[Dict[str, Any]], signature: Signature, *, now: Optional[datetime] = None,
                    cooldown_s: float) -> Optional[str]:
     """Why the lane should check a stored row again, or None. Only an ``unable`` row the owner has not labelled, with
-    fewer than :data:`MAX_ATTEMPTS` checks, is checked again: at once when the lane's model, effort or reader timeout
+    fewer than :data:`MAX_ATTEMPTS` checks or a machine-caused reason (:func:`machine_caused`), is checked again: at once when the lane's model, effort or reader timeout
     is not the one its last check ran with (a timeout the row does not record differs from every timeout), else once
     ``cooldown_s`` has passed since that check."""
     if not state or state.get("verdict") != "unable" or state.get("labelled"):
         return None
-    if int(state.get("attempts") or 1) >= MAX_ATTEMPTS:
+    if int(state.get("attempts") or 1) >= MAX_ATTEMPTS and not machine_caused(state.get("reason")):
         return None
     reason = str(state.get("reason") or "")
     if reason.startswith(WAITING):  # a plan's placeholder: checked once its window and the grace have passed, never before
@@ -527,6 +693,41 @@ def recheck_reason(state: Optional[Dict[str, Any]], signature: Signature, *, now
     return None
 
 
+def defer(conn: sqlite3.Connection, table: str, record_id: str, cause: Any, *, now: Optional[datetime] = None) -> str:
+    """Hold a record whose check the machine could not finish, owed again after a wait that doubles with each deferral
+    (DEFER_BASE_S, at most DEFER_MAX_S). Returns ``retry_at``."""
+    ensure_tables(conn)
+    moment = now or now_utc()
+    with batched_writes(conn):
+        found = conn.execute(f"SELECT deferrals FROM {DEFERRED_TABLE} WHERE record_table=? AND record_id=?",
+                             (table, record_id)).fetchone()
+        deferrals = int(found[0] or 0) + 1 if found else 1
+        retry_at = (moment + timedelta(seconds=min(DEFER_MAX_S, DEFER_BASE_S * 2 ** min(deferrals - 1, 16)))).isoformat()
+        conn.execute(
+            f"INSERT INTO {DEFERRED_TABLE} (record_table, record_id, cause, deferrals, first_at, last_at, retry_at) "
+            "VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT(record_table, record_id) DO UPDATE SET cause=excluded.cause, "
+            "deferrals=deferrals + 1, last_at=excluded.last_at, retry_at=excluded.retry_at",
+            (table, record_id, str(cause or "")[:120] or None, moment.isoformat(), moment.isoformat(), retry_at))
+        commit_connection(conn)
+    return retry_at
+
+
+def undefer(conn: sqlite3.Connection, table: str, record_id: str) -> None:
+    """A deferred record was checked and stored, or is no longer the lane's: it is no longer held."""
+    if not _present(conn, DEFERRED_TABLE):
+        return
+    with batched_writes(conn):
+        conn.execute(f"DELETE FROM {DEFERRED_TABLE} WHERE record_table=? AND record_id=?", (table, record_id))
+        commit_connection(conn)
+
+
+def deferred_count(conn: sqlite3.Connection) -> int:
+    """How many records the lane holds for the machine (for the lane's status)."""
+    if not _present(conn, DEFERRED_TABLE):
+        return 0
+    return int(conn.execute(f"SELECT COUNT(*) FROM {DEFERRED_TABLE}").fetchone()[0] or 0)
+
+
 def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Optional[str]:
     """Replace an ``unable`` row's result with a later check of the same record, in place: the row keeps its id, its
     week and its ``created_at`` (the week the record was first checked), and ``attempts`` becomes ``attempt``.
@@ -535,9 +736,9 @@ def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Op
     ensure_tables(conn)
     if check.get("verdict") not in VERDICTS or check.get("speaker_kind") not in ("owner", "contact"):
         raise TruthRequestError("invalid_check")
-    if type(attempt) is not int or not 2 <= attempt <= MAX_ATTEMPTS:
+    if type(attempt) is not int or attempt < 2:  # how many is recheck_reason's to decide
         raise TruthRequestError("invalid_check")
-    with with_db_write():
+    with batched_writes(conn):
         found = conn.execute(
             f"SELECT c.check_id FROM {CHECKS_TABLE} c WHERE c.record_table=? AND c.record_id=? AND c.verdict='unable' "
             f"AND c.attempts=? AND NOT EXISTS (SELECT 1 FROM {LABELS_TABLE} l WHERE l.check_id = c.check_id)",
@@ -550,13 +751,15 @@ def recheck(conn: sqlite3.Connection, check: Dict[str, Any], attempt: int) -> Op
             "verdict=?, reason=?, cited_refs_json=?, effort=?, model=?, latency_ms=?, attempts=?, read_timeout_s=?, "
             "checked_at=?, engine_version=?, engine_sha16=?, contradicted=?, reading_json=COALESCE(?, reading_json), "
             "polarity=COALESCE(?, polarity), claim_key=COALESCE(?, claim_key), said_at=COALESCE(?, said_at), "
-            "owner_labels_shown=?, due_at=COALESCE(?, due_at) WHERE check_id=?",
+            "owner_labels_shown=?, due_at=COALESCE(?, due_at), trusted=? WHERE check_id=?",
             (check.get("conversation_id"), check["source"], check["speaker_kind"], check.get("category"),
              check.get("claim_text"), check["verdict"], check.get("reason"), json.dumps(check.get("cited_refs") or []),
              check.get("effort"), check.get("model"), check.get("latency_ms"), attempt, check.get("read_timeout_s"),
              now_utc().isoformat(), check.get("engine_version"), check.get("engine_sha16"),
-             1 if check.get("contradicted") else None, reading_json, polarity, claim_key, said_at, shown, due_at, found[0]),
+             1 if check.get("contradicted") else None, reading_json, polarity, claim_key, said_at, shown, due_at,
+             1 if check.get("trusted") else None, found[0]),
         )
+        truth_audit.append(conn, str(found[0]), "attempt", now_utc().isoformat(), check=check)
         commit_connection(conn)
     return str(found[0])
 
@@ -628,8 +831,8 @@ def label_claim(conn: sqlite3.Connection, check_id: Any, label: Any, note: Any =
                "source": check["source"], "check_id": check["check_id"], "disclosure": "owner_only"}
     refs = [{"table": check["record_table"], "record_id": check["record_id"]}]
     key = f"truth_check:{check['check_id']}"
-    with with_db_write():
-        existing = conn.execute(f"SELECT label_id FROM {LABELS_TABLE} WHERE check_id=?", (check["check_id"],)).fetchone()
+    with batched_writes(conn):
+        existing = conn.execute(f"SELECT label_id, label FROM {LABELS_TABLE} WHERE check_id=?", (check["check_id"],)).fetchone()
         label_id = str(existing[0]) if existing else uuid.uuid4().hex
         conn.execute(
             f"INSERT INTO {LABELS_TABLE} (label_id, check_id, label, note, labelled_at, evidence_ok) VALUES (?, ?, ?, ?, ?, ?) "
@@ -639,6 +842,8 @@ def label_claim(conn: sqlite3.Connection, check_id: Any, label: Any, note: Any =
         )
         conn.execute(f"DELETE FROM {DISMISSALS_TABLE} WHERE check_id=?", (check["check_id"],))
         _write_verified_claim(conn, key, payload, LABEL_CONFIDENCE[label], refs, valid_from, now)
+        truth_audit.append(conn, check["check_id"], "label", now, previous_label=existing[1] if existing else None,
+                           label=label, evidence_ok=evidence_ok)
         commit_connection(conn)
     return {"ok": True, "label_id": label_id}
 
@@ -652,7 +857,7 @@ def dismiss_claim(conn: sqlite3.Connection, check_id: Any, reason: Any, note: An
     check, note = _claim_check(conn, check_id, note)
     ensure_tables(conn)
     now = now_utc().isoformat()
-    with with_db_write():
+    with batched_writes(conn):
         existing = conn.execute(f"SELECT dismissal_id FROM {DISMISSALS_TABLE} WHERE check_id=?", (check["check_id"],)).fetchone()
         dismissal_id = str(existing[0]) if existing else uuid.uuid4().hex
         conn.execute(
@@ -660,6 +865,8 @@ def dismiss_claim(conn: sqlite3.Connection, check_id: Any, reason: Any, note: An
             "ON CONFLICT(check_id) DO UPDATE SET reason=excluded.reason, note=excluded.note, dismissed_at=excluded.dismissed_at",
             (dismissal_id, check["check_id"], reason, note, now),
         )
+        prior = conn.execute(f"SELECT label FROM {LABELS_TABLE} WHERE check_id=?", (check["check_id"],)).fetchone()
+        truth_audit.append(conn, check["check_id"], "dismiss", now, previous_label=prior[0] if prior else None, reason=reason)
         conn.execute(f"DELETE FROM {LABELS_TABLE} WHERE check_id=?", (check["check_id"],))
         conn.execute("DELETE FROM signal_objects WHERE object_type=? AND object_key=?",
                      (OBJECT_TYPE, f"truth_check:{check['check_id']}"))
@@ -675,10 +882,11 @@ def skip_claim(conn: sqlite3.Connection, check_id: Any, reason: Any = None, evid
     check, _ = _claim_check(conn, check_id, None)
     ensure_tables(conn)
     skip_id = uuid.uuid4().hex
-    with with_db_write():
+    with batched_writes(conn):
         conn.execute(f"INSERT INTO {SKIPS_TABLE} (skip_id, check_id, reason, evidence_opened, skipped_at) VALUES (?, ?, ?, ?, ?)",
                      (skip_id, check["check_id"], reason, None if evidence_opened is None else int(evidence_opened),
                       now_utc().isoformat()))
+        truth_audit.append(conn, check["check_id"], "skip", now_utc().isoformat(), reason=reason, evidence_opened=evidence_opened)
         commit_connection(conn)
     return {"ok": True, "skip_id": skip_id}
 
@@ -759,6 +967,19 @@ def _gone_from(conn: sqlite3.Connection, table: str) -> str:
         f" AND NOT EXISTS (SELECT 1 FROM {table} m WHERE m.{id_column} = c.record_id)")
 
 
+def _forget_deferred(conn: sqlite3.Connection) -> None:
+    """Drop the deferrals of records no longer in their table: a removed record is not owed a check."""
+    if not _present(conn, DEFERRED_TABLE):
+        return
+    with batched_writes(conn):
+        for table, (id_column, _, _) in CHECKED_TABLES.items():
+            gone = (f" AND NOT EXISTS (SELECT 1 FROM {table} m WHERE m.{id_column} = d.record_id)"
+                    if _present(conn, table) else "")
+            conn.execute(f"DELETE FROM {DEFERRED_TABLE} WHERE rowid IN (SELECT d.rowid FROM {DEFERRED_TABLE} d "
+                         f"WHERE d.record_table = ?{gone})", (table,))
+        commit_connection(conn)
+
+
 def forget_records(conn: sqlite3.Connection, records: Optional[Iterable[Any]] = None) -> int:
     """Delete the checks of removed records, with their labels, dismissals, skips and ``verified_claim`` objects: a
     claim read out of a record does not outlive it. Returns the number of checks removed.
@@ -810,12 +1031,14 @@ def forget_records(conn: sqlite3.Connection, records: Optional[Iterable[Any]] = 
         for table in CHECKED_TABLES:
             gone += [str(r[0]) for r in conn.execute(
                 f"SELECT c.check_id FROM {CHECKS_TABLE} c WHERE c.record_table = ?{_gone_from(conn, table)}", (table,))]
+    _forget_deferred(conn)
     if not gone:
         return 0
-    with with_db_write():
+    with batched_writes(conn):
         for start in range(0, len(gone), 500):
             chunk = gone[start:start + 500]
             marks = ",".join("?" for _ in chunk)
+            truth_audit.forget(conn, chunk)
             conn.execute(f"DELETE FROM {LABELS_TABLE} WHERE check_id IN ({marks})", chunk)
             for side_table in (DISMISSALS_TABLE, SKIPS_TABLE):
                 if _present(conn, side_table):
@@ -897,7 +1120,9 @@ def weekly_stats(conn: sqlite3.Connection, weeks: int = 1, *, when: Optional[dat
                 entry["attempts_exhausted"] += 1
             key = {"supported": "backed", "no_evidence": "nothing_found", "unable": "unable",
                    "not_checkable": "not_a_claim"}.get(verdict)
-            if key:
+            if why == "partial_support":
+                entry["partially_supported"] = entry.get("partially_supported", 0) + 1
+            elif key:
                 entry[key] += 1
             entry["skipped"] += int(bool(was_skipped))  # cards skipped at least once, whatever happened after
             entry["contradicted"] += int(bool(was_against))
@@ -909,7 +1134,7 @@ def weekly_stats(conn: sqlite3.Connection, weeks: int = 1, *, when: Optional[dat
                 entry["labelled"] += 1
                 if verdict == "supported" and label in ("true", "false"):
                     entry["agreement"]["backed_" + label] += 1
-                elif verdict == "no_evidence" and label == "true":
+                elif verdict == "no_evidence" and why != "partial_support" and label == "true":
                     entry["agreement"]["nothing_true"] += 1
             elif reason:
                 entry["dismissed"] += 1
@@ -1023,7 +1248,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
         f"SELECT c.check_id, c.record_table, c.record_id, c.source, c.category, c.claim_text, c.verdict, "
         f"c.cited_refs_json, c.latency_ms, l.label, l.note, {evidence_ok}, {dismissed}, {col('contradicted')}, "
         f"COALESCE({col('group_override')}, {col('claim_key')}), {col('polarity')}, {col('reading_json')}, "
-        f"c.reason, {col('due_at')}, COALESCE({col('said_at')}, c.created_at) FROM {CHECKS_TABLE} c "
+        f"c.reason, {col('due_at')}, {col('trusted')}, COALESCE({col('said_at')}, c.created_at) FROM {CHECKS_TABLE} c "
         f"LEFT JOIN {LABELS_TABLE} l ON l.check_id = c.check_id{join} "
         f"WHERE c.claim_text IS NOT NULL AND c.verdict != 'not_checkable'{where}").fetchall()
     # Newest utterance first (the record's own time; the check's time for a row stored without one), read by the one
@@ -1035,7 +1260,7 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
     cards: List[Dict[str, Any]] = []
     faces: Dict[Any, Dict[str, Any]] = {}  # group -> its card, once one row of it has a live record
     for (check_id, table, record_id, source, category, claim_text, verdict, refs_json, latency, label, note, ok,
-         reason, against, key, polarity, reading_json, why, due_at, _when) in rows:
+         reason, against, key, polarity, reading_json, why, due_at, trusted, _when) in rows:
         group = (str(key), int(polarity)) if key is not None and polarity is not None else ("row", check_id)
         face = faces.get(group)
         if face is not None:
@@ -1058,10 +1283,10 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
             "check_id": check_id, "speaker": speaker_for_card(record), "speaker_is_owner": bool(record["owner"]),
             "source": source, "date": said_at,
             "said": " ".join(record["text"].split())[:STATEMENT_CHARS], "claim_text": claim_text, "category": category,
-            "verdict": verdict, "cited": list(_cited(conn, refs_json)), "latency_ms": latency, "label": label,
+            "verdict": verdict, "cited": list(_cited(conn, refs_json, claim_text)), "latency_ms": latency, "label": label,
             "note": note, "evidence_ok": None if ok is None else bool(ok),
             "relevance": "dismissed" if reason else ("relevant" if label else None), "dismiss_reason": reason,
-            "contradicted": bool(against),
+            "contradicted": bool(against), "trusted": bool(trusted),
             "polarity": int(polarity) if polarity is not None else None, "kind": kind, "check_ids": [],
             "restated": ({"count": info["count"], "distinct_days": info["distinct_days"], "first": info["first"], "last": info["last"]}
                          if info else {"count": 1, "distinct_days": 1, "first": said_at, "last": said_at}),
@@ -1071,12 +1296,31 @@ def claim_cards(conn: sqlite3.Connection, limit: int = 20, unlabelled_only: bool
             "plan": (("waiting" if str(why or "").startswith(WAITING) else "answered" if label else
                       "kept" if verdict == "supported" else "nothing_by_due") if (kind == "intention" or str(why or "").startswith(WAITING)) else None),
         }
+        if why == "partial_support":
+            card["partially_supported"] = True
+        elif why == "context_only":
+            card["context_only"] = True
         faces[group] = card
         cards.append(card)
     return {"cards": cards}
 
 
-def _cited(conn: sqlite3.Connection, refs_json: Any) -> Iterable[Dict[str, Any]]:
+def _preview(text: str, claim: str) -> str:
+    """Prefer a passage containing the claim terms to an unrelated opening paragraph."""
+    from .verify_v2 import claim_words
+
+    text = " ".join(text.split())
+    if len(text) <= SNIPPET_CHARS:
+        return text
+    words = [word.lower() for word in claim_words(claim) if word.lower() != "owner"]
+    def score(start):
+        segment = text[start:start + SNIPPET_CHARS].lower()
+        return sum(word in segment for word in words)
+    start = max(range(0, len(text), SNIPPET_CHARS // 2), key=score) if words else 0
+    return text[start:start + SNIPPET_CHARS]
+
+
+def _cited(conn: sqlite3.Connection, refs_json: Any, claim: str = "") -> Iterable[Dict[str, Any]]:
     try:
         refs = json.loads(refs_json or "[]")
     except ValueError:
@@ -1088,7 +1332,7 @@ def _cited(conn: sqlite3.Connection, refs_json: Any) -> Iterable[Dict[str, Any]]
         if found is None:
             continue
         yield {"source": found["source"], "date": ref.get("date"), "role": ref.get("role"),
-               "snippet": " ".join(found["text"].split())[:SNIPPET_CHARS]}
+               "snippet": _preview(found["text"], claim)}
 
 
 # --- the owner's own word on a claim they typed (the claim box, owner's decision of 5 Nov 2026) ----------------------

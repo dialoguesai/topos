@@ -130,7 +130,7 @@ async def test_the_client_resets_at_each_connect_and_each_close(monkeypatch):
         reply = await dispatch_relay_message(frame_)
         applied.set()
         return reply
-    client = control_plane_client.ControlPlaneClient("ws://example/ws/engine", "an-invented-key", relay, False)
+    client = control_plane_client.ControlPlaneClient("ws://127.0.0.1/ws/engine", "an-invented-key", relay, False)
     try:
         task = asyncio.create_task(client._run())
         await asyncio.wait_for(applied.wait(), timeout=5)

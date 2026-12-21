@@ -44,11 +44,25 @@ def _socket():
     return NodeSocket(timeout_s=600.0)
 
 
-def _file_sources() -> Dict[str, str]:
+def _bundled_file_sources() -> Dict[str, str]:
     from topos.sources.definitions import is_file_delivery
     from topos.sources.registry import REGISTRY
 
     return {sid: d.display_name for sid, d in REGISTRY.items() if is_file_delivery(d)}
+
+
+def _file_sources() -> Dict[str, str]:
+    # Runtime installs live in the running node, not this fresh CLI process's registry. With the node down, the
+    # bundled list stands in, so `--sources` still answers and an import reaches the node-down exit (4, JSON).
+    from topos.mcp_server import NodeDown, NodeRefused
+    try:
+        result = _socket().request_sync("GET", "/sources")
+    except NodeDown:
+        return _bundled_file_sources()
+    except NodeRefused as exc:
+        raise click.ClickException(f"Topos refused the source list ({exc.code or exc.status}).") from None
+    return {d["source_id"]: d.get("display_name") or d["source_id"] for d in result.get("sources", [])
+            if d.get("delivery") == "owner_upload" or (not d.get("delivery") and d.get("source_type") == "file")}
 
 
 def _emit(doc: Dict[str, Any], *, as_json: bool, lines: list[str]) -> None:
@@ -127,6 +141,7 @@ def import_command(path: Optional[Path], source_id: str, list_exports: bool, sho
     from topos.uds import write_owner_confirmation
 
     confirm = {"X-Topos-Owner-Confirm": write_owner_confirmation()}
+    click.echo(f"Importing {resolved.name}. Keep this terminal open. Processing can take several minutes.", err=True)
     try:
         if source_id == CHATGPT_SOURCE:
             result = sock.request_sync("POST", UPLOAD_LOCAL_PATH,
@@ -145,7 +160,17 @@ def import_command(path: Optional[Path], source_id: str, list_exports: bool, sho
         _fail(f"Import failed: {result.get('error')}", as_json=as_json)
     doc = {"status": status or "accepted", "source_id": source_id, "file": resolved.name,
            "mode": scope.get("identity_mode"), "result": {k: v for k, v in result.items() if k != "status"}}
-    _emit(doc, as_json=as_json, lines=[
-        f"Imported {resolved.name} into {sources[source_id]} ({status or 'accepted'}).",
-        "Processing continues in the background; `topos-node status` shows the source.",
-    ])
+    lines = [f"Imported {resolved.name} into {sources[source_id]} ({status or 'accepted'})."]
+    if status == "ok":
+        count = result.get("records_processed")
+        if isinstance(count, int):
+            lines.append(f"Records processed: {count}.")
+    else:
+        lines.append("Processing continues in the background; `topos-node status` shows the source.")
+    _emit(doc, as_json=as_json, lines=lines)
+
+    if status == "ok" and any(
+        isinstance(issue, dict) and str(issue.get("error", "")).startswith("Enrichment deferred:")
+        for issue in result.get("errors") or []
+    ):
+        click.echo("Some enrichment was deferred.", err=as_json)

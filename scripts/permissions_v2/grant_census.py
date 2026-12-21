@@ -562,6 +562,10 @@ def capture_reason(conn, *, owner_id, identity, raw):
     import lane (`_import_proven`; capture_receipts, table ai_chat_messages) reads the same way: a pre-stamp prompt
     waits for the owner's receipt over the import, and a stamp by anything but the import door itself never proves
     an export row. A row the door did stamp fails only on its install's binding, which this rule does not name.
+
+    DR-81 (re-read 3 Dec 2026): capture_proven first asks `source_proof.reader_proven` for a source the node reads
+    itself (the coding-tool transcripts). Such a source is neither a capture source nor an export import, so this
+    still answers None for it and its unproven prompts keep the node's own code; nothing here refines them.
     """
     from topos.features.provenance.writer_class import WRITER_OWNER_IMPORT, normalize_writer_class
     from topos.permissions_v2.ai_chat_capture import USER_ROLES, capture_sources
@@ -2828,13 +2832,17 @@ def _what_if_main(args) -> int:
 # construction now carries revision_contract too. Legacy RD11 what-ifs still model
 # the legacy projection only; they are not a v2 coverage estimate. Native evidence
 # rules and the actual census membership remain the node's own qualification calls.
+# Custom-fact grants v3: fact_projection sends CustomFacts through the same expanded
+# projection path as v2. Re-read: run calls qualify_projection with the signed policy,
+# so custom definition/provenance checks and refusal codes remain the engine's own.
+# No census branch duplicates this dispatch; legacy RD11 what-ifs remain legacy-only.
 PINNED: dict[str, str] = {
     "ai_chat_capture.attested_datasets":
         "fcbc8279d58b0af032d8f269be820e6c7de7a5350c3708e9a83cb8646d0df9ee",
     "ai_chat_capture.attested_revisions":
         "485cd6b80dc8c3a86aa966ebb002e03419dd951d4fe3accef499bb48caeb58aa",
     "ai_chat_capture.capture_proven":
-        "f6f74f05af4a4276ed23ce59917372d109eea15665425e1560b72505ad894edf",
+        "8c9bbf5a2a12b2ec2b54c865a7b77fb7aa5a4f5ae0c553ef950dba222f6759d3",
     "ai_chat_capture.capture_sources":
         "9bb8e5588c6f983a46a24a182961ad8fae8054aacb5734545af1b14392b9c91c",
     "ai_chat_capture.certified_dataset":
@@ -2848,7 +2856,7 @@ PINNED: dict[str, str] = {
     "knowledge_projections.goal_projection":
         "50174909a47472fba1aa56c6dcdd00cca3adaa7242ef70e33e4fec552ffe3c1a",
     "knowledge_projections.fact_projection":
-        "1a62e81fb82921adad7828e11d390575f9b1d3b109e7f4543184030550f5d5a6",
+        "4aebd33a2e522fc7f7da0a823b20360ff0f3829148cc6a94e00e3d7dddc0c01d",
     "inferred_facts.enabled":
         "659c4f01c08e7437979d1770f09c79afe6390cab2f4425d613375a4ff83880bb",
     "inferred_facts.refusal":

@@ -382,7 +382,7 @@ class Node:
         monkeypatch.setattr(search_transport, "dispatch_message_search_batch", door)
         monkeypatch.setattr(answer_transport, "dispatch_answer", door)
         monkeypatch.setenv(LANE, "true" if lane else "false")   # on by default since Wave 2 (D-10): off is one line
-        self.client = ControlPlaneClient(control_plane_url="ws://example/ws/engine", api_key="an-invented-key",
+        self.client = ControlPlaneClient(control_plane_url="ws://127.0.0.1/ws/engine", api_key="an-invented-key",
                                          handler=app_handler, verify_ssl=False)
         if lane:
             assert self.client._owner_lane is not None
@@ -636,6 +636,21 @@ async def test_a_reply_never_goes_to_a_newer_connection_with_the_lane_on(monkeyp
     assert node.client.inbound_shed_counts() == {("gone", SEARCH): 1}
 
 
+@pytest.mark.asyncio
+async def test_an_owners_read_whose_connection_closed_is_dropped_with_the_lane_on(monkeypatch):
+    node = Node(monkeypatch, limit=1, reserved=0)
+    await node.receive(owner_frame("hold-o"))
+    await node.receive(owner_frame("gone-read", "get_table_rows"))
+    await node.receive(owner_frame("gone-write", "upsert_home_chat_session"))
+    await node.receive(owner_frame("gone-command", "permissions_v2_bind"))
+    node.client._ws = Socket()                                               # the socket was replaced meanwhile
+    await node.settle()
+    assert "gone-read" not in node.handled and "gone-read" not in node.replies()
+    assert "gone-write" in node.handled                                      # a write is applied however late
+    assert "gone-command" in node.handled                                    # and so is a protocol command
+    assert node.client.inbound_shed_counts() == {("gone", "get_table_rows"): 1}
+
+
 # --- the switch off: as before ---------------------------------------------------------------------------------------
 
 def test_the_lane_is_on_by_default_and_off_is_one_environment_line(monkeypatch):
@@ -645,7 +660,7 @@ def test_the_lane_is_on_by_default_and_off_is_one_environment_line(monkeypatch):
         return None
 
     def made():
-        return ControlPlaneClient("ws://example/ws/engine", "an-invented-key", handler, False)._owner_lane
+        return ControlPlaneClient("ws://127.0.0.1/ws/engine", "an-invented-key", handler, False)._owner_lane
     lane = made()
     assert (lane.limit, lane.reserved, lane.general, lane.shared_cap) == (16, 4, 12, 2)
     assert lane.types == switches.OWNER_LANE_TYPES.bound

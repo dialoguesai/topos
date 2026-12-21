@@ -139,7 +139,26 @@ _RECLASSIFY_RULE = RouteRule(
     "makes owner-only coding-session replies shareable again (owner ruling 20 Oct 2026); the dry run only counts",
     _reclassify_dry_run,
 )
-PRECEDENCE: Tuple[RouteRule, ...] = (_RECLASSIFY_RULE,)
+#: iMessage and Signal Desktop on the owner doors (``ingestion/messenger_setup.py``). The doors were written for
+#: the owner's own coding transcripts and the census lists them open; for a messenger source, turning it on,
+#: turning it back on and syncing it read OTHER people's words into the node, which is the same change the
+#: generic ``POST /sources/{id}/sync`` already needs a confirmation for (Q3). So a coding agent with a shell
+#: cannot enable Messages by itself: it needs the Topos app, or the yes a person gives on a terminal
+#: (``topos-node sources enable imessage``). ``preview`` writes nothing into the node, but to count it snapshots
+#: the whole Messages database (or opens Signal's with its key) and says how much a person wrote and since when,
+#: so it is the person's to ask for too. ``pause`` only stops reading and stays open under the census row below.
+MESSENGER_SOURCE_IDS = frozenset({"imessage", "signal"})
+_MESSENGERS = "{" + "|".join(sorted(MESSENGER_SOURCE_IDS)) + "}"
+MESSENGER_RULES: Tuple[RouteRule, ...] = tuple(
+    RouteRule("POST", f"/api/local/owner/sources/{_MESSENGERS}/{verb}", DANGEROUS, reason)
+    for verb, reason in (
+        ("preview", "counts the owner's Messages or Signal history: opens the store itself, though it writes nothing"),
+        ("enable", "starts reading the owner's Messages or Signal history into the node: other people's words"),
+        ("resume", "turns a paused messenger source back on"),
+        ("sync", "source_sync of a messenger source (Q3: needs a confirmation)"),
+    )
+)
+PRECEDENCE: Tuple[RouteRule, ...] = (_RECLASSIFY_RULE, *MESSENGER_RULES)
 
 #: Checked first: the contract says these pass, whatever else matches.
 CARVE_OUTS: Tuple[RouteRule, ...] = (
@@ -295,6 +314,8 @@ CENSUS: Tuple[RouteRule, ...] = (
     _d("POST", "/v1/sharing/message-search/rebuild", "permissions_v2_message_search_rebuild"),
     _d("POST", "/v1/sharing/source-installs/deactivate", "sharing: deactivates a source install"),
     # shell.py / upgrades.py
+    _d("POST", "/v1/shell/system-sleep", "takes the node off the control plane until the machine wakes"),
+    _o("POST", "/v1/shell/system-wake", "reconnects to the control plane now; changes nothing stored"),
     _d("POST", "/v1/shell/update", "installs a new node version"),
     _o("POST", "/v1/shell/update/check", "a read"),
     _d("POST", "/v1/upgrade/consent", "consents to an upgrade step (migrations)"),
@@ -313,6 +334,15 @@ CENSUS: Tuple[RouteRule, ...] = (
     _d("POST", "/v1/signal/derivation/offers/resolve", "signal: derivation pack offers"),
     _d("PUT", "/v1/signal/derivation/packs/{pack_id}", "signal: derivation pack configuration"),
     _d("POST", "/v1/signal/derivation/packs/{pack_id}/backfill", "signal: derivation"),
+    # A pack from a terminal (features/derivation/pack_trial.py, surfaces.switch_pack). The switch is the owner's
+    # in both directions: on starts reading and writing facts, off also takes the pack's facts away from the apps
+    # that read them. It needs the app or the owner's yes on a terminal, and the route checks the confirmed peer
+    # itself as well (it is refused over TCP). The trial runs a pack FILE's own invented examples through the
+    # local model: it reads no record of the owner's and writes nothing, so it is open, like the other model
+    # calls here; the route serves it on the socket only and caps it.
+    _d("PUT", "/v1/signal/derivation/packs/{pack_id}/switch", "signal: the owner's switch for one fact pack, on or off"),
+    _o("POST", "/v1/signal/derivation/packs/try",
+       "a model call over a pack file's own invented examples; reads no owner record, writes nothing"),
     # One confirmed backfill RUN (features/derivation/backfill_runs.py): starting it puts hours of local-model
     # work on the node and writes facts, so it needs the app or the owner's yes on a terminal, and the route
     # checks the confirmed peer itself as well. Stopping one starts nothing and unmarks nothing.
@@ -322,6 +352,11 @@ CENSUS: Tuple[RouteRule, ...] = (
     # The standing switch (features/derivation/auto_catchup.py): on, the node starts catch-up runs by itself
     # from then on; off is the owner's setting to change as well. The route checks the confirmed peer itself.
     _d("PUT", "/v1/signal/derivation/backfill/auto", "signal: the owner's switch for automatic catch-up runs"),
+    # Ending the facts a pack wrote from a reaction the owner sent (features/derivation/reaction_retract.py):
+    # it changes what the node holds to be true, so it needs the app or the owner's yes on a terminal, and the
+    # route checks the confirmed peer itself as well. Counting them is a GET.
+    _d("POST", "/v1/signal/derivation/reaction-facts/retract",
+       "signal: ends the standing facts written from the owner's own reactions"),
     _d("PUT", "/v1/signal/entities/communities/{community_id}/name", "signal: entity curation"),
     _d("POST", "/v1/signal/entities/graph/rebuild", "signal: rebuilds the entity graph"),
     _d("DELETE", "/v1/signal/entities/{entity_id}/blackhole", "signal_unblackhole_entity (Off-limits)"),
@@ -351,6 +386,8 @@ CENSUS: Tuple[RouteRule, ...] = (
     _d("POST", "/v1/source-test-ingestion", "ingests a sample payload"),
     _d("POST", "/v1/sources/retention", "retention floors (CONTRACTS §1.6)"),
     _d("POST", "/v1/sources/retention/compact", "retention: compacts rows"),
+    _o("POST", "/api/local/owner/sources/prepare", "validate supplied private definition/sample; no writes"),
+    _d("POST", "/api/local/owner/sources/install-private", "install private definition and optional sample"),
     # owner_sources.py — lane L5's socket doors (CONTRACTS §2.8): open at the socket layer; the door itself serves
     # only the three bundled transcript sources (404/409 for any other id), so there is nothing dangerous to gate here
     _o("POST", "/api/local/owner/sources/{source_id}/preview", "L5 owner door: counts-only preview of a transcript source"),
@@ -367,6 +404,8 @@ CENSUS: Tuple[RouteRule, ...] = (
 #: The HTTP routes an ``owner_agent`` may call on the socket (CONTRACTS §1.2): a positive list, every other route is
 #: 403 ``{"error": "owner_agent_not_allowed"}`` at the socket layer, before the route and before any auth of its own.
 OWNER_AGENT_ROUTES: Tuple[Tuple[str, str], ...] = (
+    ("GET", "/api/local/owner/private-sources/{source_id}"),
+    ("POST", "/api/local/owner/sources/prepare"),
     ("POST", "/api/local/agent/dispatch"),
     ("GET", "/sources"),
     ("GET", "/sources/{source_id}/settings"),

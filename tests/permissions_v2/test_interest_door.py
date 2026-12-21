@@ -37,6 +37,7 @@ from topos.permissions_v2 import capture_receipts as cr
 from topos.permissions_v2 import interest_family as fam
 from topos.permissions_v2 import interest_index as ii
 from topos.permissions_v2 import interest_review as ir
+from topos.permissions_v2 import switches
 from topos.permissions_v2.canonical import PolicyError
 from topos.permissions_v2.entity_boundary import EntityBoundary
 from topos.permissions_v2.evidence import EvidenceResolver, EvidenceReviewStore
@@ -247,7 +248,7 @@ def _august(conn, *, case):
     elif case == "offlimits_name_part_label":
         conn.execute("INSERT INTO entity_blackholes (blackhole_id, entity_id, canonical_name, normalized_name, "
                      "rebuild_state) VALUES ('bh-1','','Pemberly Hollis','pemberly hollis','complete')")
-        cluster(conn, "tc_hobby", "hollis / woodworking")
+        cluster(conn, "tc_hobby", "Hollis / woodworking")   # v11: a part written as a name
     elif case == "person_label":
         conn.execute("INSERT INTO entities (entity_id, entity_type, canonical_name, normalized_name, aliases_json) "
                      "VALUES ('p-1','person','Orla Quennell','orla quennell','[]')")
@@ -282,6 +283,10 @@ def test_every_guard_withholds_the_month(canonical, tmp_path, monkeypatch, case)
     with _db(canonical) as conn:
         if case != "unattested_plugin":
             _attest(conn)
+        else:
+            # Since DR-81 the first-party plugin's stamped visits prove with no receipt; the receipt is a guard
+            # only under the rule before it, which the switch restores.
+            monkeypatch.setenv(switches.SOURCE_PROOF_DEFAULT.name, "false")
         cluster(conn, "tc_hobby", LABEL)
         _august(conn, case=case)
     _assess(canonical)
@@ -291,6 +296,17 @@ def test_every_guard_withholds_the_month(canonical, tmp_path, monkeypatch, case)
     for query in ("sourdough baking", "orla quennell interviews", "anxiety sleep routines", "hollis woodworking"):
         output, refused = node.search_request(query, k=10)
         assert refused is None and _interests(output) == {}
+
+
+def test_the_first_party_plugins_visits_prove_with_no_receipt(canonical):
+    """DR-81: the control for `unattested_plugin`. The same month, no receipt, the default on: its visits prove."""
+    with _db(canonical) as conn:
+        cluster(conn, "tc_hobby", LABEL)
+        _august(conn, case="clean")
+        assert cr.receipts(conn, owner_id=OWNER) == []
+        built = fam.build(conn, owner_id=OWNER, now_us=NOW_US)
+        (august,) = [c for c in built.candidates if c.month == "2026-08"]
+        assert august.qualifies("provenance") and august.visits["provenance"] > 0
 
 
 def test_the_control_for_the_guards_releases(canonical, tmp_path, monkeypatch):
@@ -369,7 +385,7 @@ def test_a_bad_label_withholds_the_month_until_a_second_label_passes_every_check
 @pytest.mark.parametrize("answer, exclusion", [
     ("pemberly hollis cycling", "INSERT INTO entity_blackholes (blackhole_id, entity_id, canonical_name, "
      "normalized_name, rebuild_state) VALUES ('bh-1','','Pemberly Hollis','pemberly hollis','complete')"),
-    ("hollis cycling tours", "INSERT INTO entity_blackholes (blackhole_id, entity_id, canonical_name, "
+    ("Hollis cycling tours", "INSERT INTO entity_blackholes (blackhole_id, entity_id, canonical_name, "
      "normalized_name, rebuild_state) VALUES ('bh-1','','Pemberly Hollis','pemberly hollis','complete')"),
     ("orla quennell cycling", "INSERT INTO entities (entity_id, entity_type, canonical_name, normalized_name, "
      "aliases_json) VALUES ('p-1','person','Orla Quennell','orla quennell','[]')"),

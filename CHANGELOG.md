@@ -9,13 +9,946 @@ The machine-readable twin of each release is
 
 ## [Unreleased]
 
+- [O] Close a `reflection_sweep` job left over from before 1.5.39 when the node starts. Such a row was never claimed and stayed `queued` for good; it is now marked `done` with a `retired` reason. Finished rows are left alone, nothing is run, and `reflection_candidates` and `reflection_labels` stay on disk and owner-only.
+
+## [1.5.77] — 2026-12-20
+
+- [O] Keep the source name, sample record, and sharing details beside the Terminal confirmation for a private source.
+
+## [1.5.76] — 2026-12-20
+
+- [P] Let Home chat ask an installed Horos classifier which scopes to query. The app can fall back to Rules when Horos is unavailable or uncertain.
+- [O] Honor the OpenAI model and reasoning effort specified in the node generation request, and report the model that answered.
+- [O] Retire the unused Reasoning assignment in model packs.
+
+## [1.5.75] — 2026-12-19
+
+- [O] File imports show that processing has started and report deferred enrichment separately from the processed records.
+
+## [1.5.74] — 2026-12-18
+
+- [O] Check who performed the action separately from who wrote the record. Keep a concrete part of a compound claim as partial evidence and cap support when an explicit quantity is missing.
+
+## [1.5.73] — 2026-12-18
+
+- [O] Check each proposed citation against the event, period and material details. Resolve original records before excluding the same exchange and duplicate sources.
+- [P] Distinguish partial support and context on owner claim cards. Count partial support separately in weekly results. Existing personal labels remain unchanged.
+
+## [1.5.72] — 2026-12-18
+
+- [D] Backfill missing default trust on unreviewed owner statements without evidence. Set aside marked synthetic delivery checks. Preserve source records, labels and dismissals.
+- [O] Require matching events, periods and mutually exclusive propositions before reporting a contradiction. Proposed conflicts get a separate check within the existing deadline.
+- [O] Resolve earlier statements and derived citations from live owner records for Calibrate previews.
+
+## [1.5.71] — 2026-12-18
+
+- [P] Calibrate can now show when Topos took an owner claim at their word. The owner-only card includes the stored trust flag, and the owner can still add a personal verdict.
+- [O] Pending Earshot turns are checked oldest first. A deferred turn holds later turns from the same recording. Conversation fact extraction now receives the parser's validated authorship flag.
+
+## [1.5.70] — 2026-12-15
+
+- [S1] [P] The owner node records completed routine operations and checks cancellation before admitting the next operation. With a compatible Control Plane, eligible local read-only routines yield to waiting interactive requests between operations by default. A restart can resume saved work. An unacknowledged operation stays held to avoid duplicate execution. Two new SQLite tables store checkpoints. Existing routine definitions and run history require no backfill.
+- [O] Local generation timings now report node admission wait separately from model execution.
+
+## [1.5.69] — 2026-12-10
+
 ### Fixed
-- **A reflection sweep job left over from before 1.5.39 is closed when the node starts.** `[O]` 1.5.39 removed the
-  reflection doors and their sweep, and a `reflection_sweep` job still queued on an installed node was simply never
-  claimed, so it stayed `queued` for good. The node now closes such a row at startup: queued, or still leased by
-  the old node, it is marked `done` with a `retired` reason in its detail. Finished rows are left as they are,
-  nothing is run, and no table is dropped: `reflection_candidates` and `reflection_labels` stay on disk and stay
-  owner-only. A node that has no such row changes nothing.
+- **Only a person's names withhold word by word; "the" is never a word of a name.** `[P]` The Off-limits boundary
+  reaches every entity that shares a protected whole name, and every word of three letters or more in those
+  entities' names and aliases withheld on its own. One alias the resolver learned from one AI-chat message, "the
+  <product name> App" on a product that shared the whole name of an Off-limits entry, made "the" and "app" words of a
+  protected name. A word withholds where it is written capitalised, and a three-letter word through its pet-name
+  forms in any case. So every sentence that opened with "The", and every sentence with "they" or "them" in it, was
+  withheld. On one live node every share answer from that moment on ended `answer_protected`: a community app's polls
+  went from 6 of 6 answered to 0 of 6.
+  - **Owner's ruling (DR-82): only people's names withhold word by word.** A product, organisation, work, place,
+    goal or topic now withholds on a whole name or alias only (`PERSON_TYPES`, `word_by_word`, `worded`). A name of
+    one word is whole, so it keeps its part and its forms. An entity whose kind is not known (no `entity_type`
+    column, an Off-limits entry with no entity, a merge tombstone) is read as a person. The kind is read through the
+    boundary's recorded table read (`_table(..., optional={"entity_type"})`), so the review pass's replay (NR186)
+    still sees every read.
+  - **In every name, eleven words are never a word of it** (`NEVER_NAME_PARTS`): "the", "and", "for", "from",
+    "with", "into", "onto", "this", "that", "these", "those". A learned alias of a person ("the Landlord") must not
+    make "The" a name. A whole alias that is one of these words is still a protected term.
+  - **Not taken: a full English stop-word list.** On the owner's node, 29 of the 286 words of three letters or more
+    on a standard list are words of people's names, among them given names ("Bill", "Will", "Can"). The list would
+    release those people. The genitive rule's `_FUNCTION_WORDS` is not used for the same reason.
+  - The boundary revision already digests the words of names, so it moves only on a node whose closure reached a
+    non-person name of more than one word or one of the eleven words. No other node re-qualifies anything.
+
+## [1.5.68] — 2026-12-09
+
+### Changed
+- **The owner's live claim check waits for a local model by progress, not for 30 seconds.** `[C]` The owner door
+  (`verify_claim_owner`, the Fun Camera's truth mirror) refused any `deadline_s` above 30 and gave up at that
+  moment, so a check on a picked local model that needs longer than that for one call always ended `unable`
+  (measured on one host: 32 to 48 s for one warm call, every check lost). The door now accepts a ceiling of up to
+  30 minutes and fits it to the model the check runs on: a local model keeps the caller's ceiling and is judged by
+  progress, as on the inbound lane since 1.5.67 (a first token within what this host's measured load and prompt
+  speed need, then no gap in the tokens), and its reader may use the whole ceiling unless the caller set
+  `read_timeout_s`; a hosted model is held to 30 s whatever the caller asks. A caller that still asks for 30 s or
+  less keeps that deadline; on a local model its reader may now use all of it, where it was cut off at 8 s.
+- **A local model's judge answers in a shorter shape.** `[C]` The judge labelled every excerpt as a list of
+  `{"n", "label"}` objects; a local model now answers one object, each excerpt number a key and its label the value
+  (`JUDGE_OUTPUT` "keyed", chosen by `LocalChat`). Same question, same labels, fewer tokens to write. Measured on
+  one host with the picked local 27B, which writes about 9 tokens a second: six claims (three true, three false),
+  ten excerpts each, the reply went from 158 tokens to 70 at the median and the judge stage from 26 s to 18 s, with
+  the same six verdicts. The hosted model keeps the list of objects: it was not measured there.
+- **A local model's reader writes its reply on one line.** `[C]` Under the JSON grammar the local 27B laid its
+  reply out over indented lines, and a third of what it wrote was spaces and line breaks. One sentence appended to
+  the reader's prompt for a local model (`ONE_LINE_JSON`) took the reply from 126 tokens to 69 at the median and
+  the reader stage from 13.3 s to 8.0 s on the same six claims, with the same verdicts. Together the two changes
+  take a check's model time on that host from about 39 s to about 26 s; fetching the evidence (2 to 40 s in those
+  runs) is untouched. The hosted model's prompt is byte for byte what it was.
+
+## [1.5.67] — 2026-12-07
+
+### Added
+- **An app can take back records it sent (`app_ingest` `retract`).** `[D]` A transcript app that sends a preview
+  line by line while recording, then the finished turns under other ids after Stop, had no way to remove the
+  preview, so the conversation kept its words twice (90 preview lines beside 20 turns for one 9-minute recording).
+  An app write may now carry `retract`, a list of at most 500 ids it sent earlier, with or without records. Each is
+  removed as the owner's Data Explorer delete removes a row with its full lineage: the stored row, its raw copy (so
+  a reprocess does not bring it back) and what was derived from it. An app reaches only what it could overwrite:
+  rows of its own source, in the write's dataset, leaf rows only (a conversation stays), and never a row the owner
+  holds unless it writes as the owner's own app. The reply gives counts (`records_retracted`, `retract_missing`,
+  `retract_refused`); an id with no row is not an error.
+
+## [1.5.66] — 2026-12-07
+
+### Changed
+- **The claim lane judges a local model by progress, not by a fixed timeout, and a timeout never loses work.** `[C]`
+  The lane's local reader cap was 20 s, sized on one machine. On another it timed out most checks: a warm reader
+  call there took 45 to 56 s, and the claim lane's 27B and the derivation lane's 9B, which did not fit in memory
+  together, reloaded each other on almost every request. Each timeout was stored as `unable`, spent one of three
+  attempts, and the row then fell out of the 7-day window unchecked.
+  - *Progress, not total time.* Local replies are streamed. Once sent, a call waits for its first token as long as
+    this host's measured load and prompt speed say it needs (three times the expectation, at least 120 s), then fails
+    only when tokens stop for 60 s. Time spent queued at the node's model gate does not count. The new failure
+    causes are `load_timeout` and `stalled`.
+  - *Measured per machine.* The node keeps each local model's running load time and prompt and generation speed
+    from the host's own counters, and shows them in the local serving status.
+  - *Background work in turns.* Background requests to a second model wait while the first model's background work
+    is running or ended in the last 30 s, for at most 120 s, so two lanes on two models alternate in runs instead of
+    on every request. A model the host already has loaded beside it is not held. The owner's own requests are never
+    held. `TOPOS_LOCAL_MODEL_BATCH_S=0` turns this off.
+  - *Cheaper checks.* The reader asks for only as many claims as the lane checks (one at effort low; it asked for
+    three), and its reply is capped by length.
+  - *Deferred, not spent.* A check the machine could not finish (no load, no first token, a stall, the deadline, no
+    host, a 5xx) is not stored and spends no attempt. The record is owed again after a wait that doubles from 10
+    minutes up to 6 hours, even once it is older than the window (`truth_deferred`), and the lane rests 5 minutes
+    before queuing more. Rows stored as timeouts by earlier builds are checked again past the three-attempt cap. An
+    unparseable reply or a model error still counts as an attempt.
+
+## [1.5.65] — 2026-12-07
+
+### Added
+- **`topos-node verify-device`: an existing Topos qualifies for lost-device revocation.** `[O]` A Topos set up
+  before lost-device revocation, or after a completed credential rotation, proves custody of its key to its
+  configured control plane, shows a short approval code, and receives the exact replacement key once the owner
+  approves the named Topos. An interrupted attempt resumes on the same service; the saved credential is replaced
+  atomically and the node asks for a restart (#333). Needs the control plane's feature-gated revocation routes and
+  the web approval page; without them the command stops with a retry message and changes nothing.
+
+### Fixed
+- **A transcript speaker is the owner or one address-book person, not a new contact per label.** `[C]` A
+  transcript app names its speakers ("Me", a first name, "Voice 2") and the node keyed a contact by that label, so
+  every recording minted strangers: on one owner's node a single recording left three new contacts where there were
+  two known people and the owner, and the owner's own lines sat under a contact called "Me" as someone else's speech.
+  - *The owner.* The parser carries the app's per-line owner flag (`is_owner`), and a line becomes the owner's
+    (`is_from_self`, the dataset's own contact) only through an owner door (`owner_app`, owner upload, local sync).
+    An unstamped relay write keeps the line someone else's, so an app's say-so never becomes the owner's speech.
+  - *A person by name* (`storage/canonical/speaker_contacts.py`). Any other label links to an address-book person
+    in any of the owner's datasets only when it names exactly one of them: the full name, or a one-word label that
+    is exactly one person's first name. On that node 160 of 399 first names belong to two or more people, so those,
+    labels with digits or brackets ("Voice 2", "Me (live)") and non-matches stay a contact of their own, as before.
+    The link uses the address book's hash key in the writing dataset, the key the node already ties one person
+    across datasets with; nothing is moved or merged.
+  - *A re-send heals.* Sending a recording again moves its lines and the conversation's participant to the owner or
+    the matched person, and leaves no participant behind for the old label. Lines already stored change only then.
+
+### Changed
+- **The claim lane checks app transcripts, and trusts the owner's first claim.** `[D]` An installed source whose
+  definition names the transcript parser is checked as a transcript, so the owner's spoken lines enter the lane.
+  The owner's rule: assume trust first, then report what contradicts.
+  - *Trust first.* An owner claim that nothing backs and nothing goes against is stored `trusted` (a new
+    `truth_checks` column, added on first use). The owner's earlier claims that were not contradicted, dismissed or
+    labelled false become evidence for a later claim that shares at least two words with one (lane `owner_claim`,
+    at most 3 shown). Labels still never feed back as evidence.
+  - *Contradictions in every category.* The judge is asked for contradicting records in every claim category, so a
+    later claim that disagrees with the record is reported instead of passing as unbacked.
+- **App ingest names a missing source.** `[P]` A write for a source that is not installed on the node is refused
+  with `error_code: "source_not_installed"` (was `engine_error`), so the control plane can ask the owner to finish
+  setting the app up. The message text is unchanged.
+
+## [1.5.64] — 2026-12-03
+
+### Added
+- **Proof that a row is the owner's own now comes with every source, by default (DR-81).** `[P]` Sharing releases
+  only what the owner wrote, so each row must prove where it came from before the review model reads it. That proof
+  was a separate owner step per source (a receipt naming one app id, a standing statement, a signed export), and
+  nothing told the owner a step was missing. On one owner's node, read on 3 Dec 2026: the automatic review ran on
+  every ingest and withheld every new row at this gate from 5 Nov on (`assessed 0` each day); the only source that
+  had ever kept proving new rows was one capture app, and it stopped arriving on 4 Nov. A journaling app's 581
+  entries were stamped by their door but named an app id its month-old receipt did not; 7,994 owner prompts read by
+  the node's own coding-tool readers had no proof path at all; a share with a 30-day window was down to 24 items,
+  all from one evening, and would have been empty within a day. The owner's ruling: turning a source on is the
+  statement that the rows its own reader or app writes are theirs.
+  - *Every source declares a method* (`permissions_v2/source_proof.py`): `node_reader`, `capture_app`,
+    `owner_import`, `native_origin` or `no_family`, decided by how its bytes arrive and which family they land in.
+    `tests/permissions_v2/test_source_proof_default.py` fails on a bundled source with none, so a new source cannot
+    ship with no answer.
+  - *The node's own readers.* A user-role row of a coding-tool transcript source proves when the reader lane wrote
+    it into the dataset of the source's one live install. The reader now names itself on its rows
+    (`writer_app_id = topos-node-reader:<source>`, a name no relay stamp or pusher can carry); a row it wrote before
+    that carries no app and counts the same way, because no push or upload door accepts a `local_sync` source.
+  - *First-party capture apps.* A row stamped `owner_app` with the app's name, into the install's dataset, proves
+    when the app is paired with that source (`source_proof.FIRST_PARTY_PAIRS`, the control plane's
+    `OWNER_CAPTURE_APP_DEFAULT` pair for pair: the journaling app on its journal, the browser plugin on visits and
+    page events), with no receipt. The app's "What counts as yours" list shows these as yours. The owner's word
+    still wins: an app they called "not mine", or withdrew a receipt from, loses the default (and "not mine" is now
+    accepted for these apps); a later "mine" is a receipt and counts as before.
+  - *Unchanged.* An assistant's reply, a grantee's or third party's write, the owner's automation, an owner-socket
+    write to a pushed source, an unpaired app, a row in another dataset, and a source with no live install or two
+    all still prove nothing. Off-limits, sensitivity, copies, consent and each grant's own sources, domains and
+    window run where they ran. Person-to-person messages still need the link to the owner's own sent message
+    (iMessage: the standing statement over the Messages accounts), and rows written before the node recorded
+    writers still need the owner's receipt.
+  - *What it trusts that the old rule did not.* A transcript reader trusts its folder: a process running as the
+    owner can put text there and it becomes a prompt of the owner's (the same process could already write the owner
+    socket). The first-party pairs are a second copy of the control plane's list; nothing checks the two yet.
+  - *Rows already on the node are re-checked at once.* The catch-up's proof digest now holds the rule, the
+    first-party pairs, the capture list's pairs and the owner's "not mine" answers while the default is on, so an
+    upgrade starts one full assessment pass instead of waiting for the nightly one (02:00–06:00 local). With the
+    default off the digest keeps its bytes.
+  - `TOPOS_PERMISSIONS_V2_SOURCE_PROOF_DEFAULT=false` restores the rule of 1.5.63 and earlier.
+
+## [1.5.63] — 2026-12-03
+
+### Added
+- `[P] [O]` Native Topos profiles enroll their Offline Inbox recipient key when the node connects. An update preserves a key already configured for the profile.
+- `[P] [O]` The signed-in owner's mobile Moments app can use a bounded relay to the local Moments service. Full original records are resolved from exact provenance on the owner-only path, with friendly source names from installed definitions. App grants and third-party excerpt permissions are unchanged.
+
+### Fixed
+- `[P]` Engine and sync relays verify certificates and hostnames, restrict cleartext connections to loopback, and keep relay credentials on the original origin.
+- **A test session really runs with the privacy-filter warm-up off.** `[O]` `tests/conftest.py` set
+  `SANITIZATION_PREWARM_ON_STARTUP=false` below its own `import topos.core.handlers`. That import builds the settings
+  singleton, and settings read the environment once, so the session's settings kept the default (on). It had been so
+  since 15 Aug 2026, when the handler imports were added above the line. Every app start on those settings spawned
+  the real warm-up. Measured on one local run of `tests/topos`, `tests/engine` and `tests/sanitization` (4,613
+  passed): 20 app starts in 9 files of `tests/topos` each called `prewarm_sanitization_models` on a worker thread, the
+  first loaded the model in 4.2 s, and `prewarm._state` read `ready` instead of `idle` for every test after it. A
+  start through a helper that re-imports the settings built a new object after the variable was set and was not
+  affected, which is why it was 20 starts and not all of them. With an empty model cache the first of those calls
+  goes to the Hub for the weights (read from `hub_pipeline.load_pipeline`, not observed), which is what the variable
+  was added to stop. The line now sits above every topos import. No test needed the warm-up: the same three
+  directories pass with it off, test for test (4,613 passed and the same 2 skipped on both orders, with no warm-up
+  call and `_state` still `idle` at the end; both runs on the tree before 1.5.62). `TOPOS_CLUSTER_LLM_LABELS`, also
+  set below the imports, is read from the environment at every call and was never affected. Test:
+  `tests/test_session_prewarm_off.py` (two of its three tests fail on the old order; the third is their control).
+  Test bootstrap only: no product code changed.
+
+## [1.5.62] — 2026-12-02
+
+### Added
+- **A node that leaves on purpose says so.** `[P]` A graceful stop, a crash and a dropped network all reached the
+  control plane as the same closed socket. The control-plane client now sends `engine_goodbye` (`reason`:
+  `stopping`, `idle` or `system_sleep`; no `status`) after its drain and before its close, on both stop paths; a
+  goodbye that cannot be sent within 2 s is skipped and the stop goes on. `engine_register` and `engine_heartbeat`
+  gain the capability `presence_goodbye_v1`, `process_started_at` (fixed for the life of the process) and `backlog`
+  (`{"ingestion": n, "jobs": n}`: pipeline jobs queued or running, from the counts each lane already keeps in
+  memory; a count that cannot be read is left out). A client that finds the wall clock 30 s or more ahead of the
+  monotonic clock (the machine was suspended) ends its reconnect backoff at once and puts
+  `wall_clock_jump_seconds` on the first register or heartbeat of the new connection. A control plane from before
+  this sees the extra fields and one extra frame, which it drops. Tests: `tests/topos/test_asleep_goodbye.py`,
+  `tests/topos/test_presence_backlog.py`.
+- **Idle sleep, off by default.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, a node with no work in hand for
+  that long sends `engine_sleep_request` (`idle_seconds`, `jobs_running`, `inflight`, `next_routine_due_at`) and
+  acts on the `engine_sleep_decision` with the same id. Work in hand is a request waiting for a handler slot (and
+  any such request from the moment it arrives, however quickly it is served), one
+  of the owner's own interactive requests, a share's answer job, a pipeline job queued or running, the
+  share-index catch-up pass, or a share index still owed. The control plane's timer reads (its routine scheduler,
+  the open app's health probe) are not, or no node would ever be idle. `stay`, or no answer within 15 s, starts
+  the idle clock again. On `sleep` the node looks once more, drains as a stop does, says goodbye (`idle`, with
+  `expect_back_by` when a routine is scheduled) and closes; then `TOPOS_IDLE_SLEEP_ACTION` decides: `exit` (the
+  node's own clean stop, process code 0) or `disconnect` (the process stays up, off the control plane, until a
+  local request or local work). The tests drive the client against a scripted socket and a websocket on a
+  loopback port, and the exit code is measured on a stand-in server. The client was also run against the control
+  plane's own asleep-state branch over a loopback socket (the goodbye, the handshake to an idle sleep, a wake). No
+  full node was started.
+  Tests: `tests/topos/test_idle_sleep_handshake.py`, `tests/topos/test_asleep_real_socket.py`,
+  `tests/topos/test_node_stop_request_exit.py`.
+- **Sleep notices from the shell.** `[P]` `POST /v1/shell/system-sleep` and `/v1/shell/system-wake`, taken from
+  this machine only and never from a browser page. On the first the node says goodbye (`system_sleep`) and holds
+  its socket closed until the machine has slept and woken (the wake notice, the clocks, or 120 s with no sleep);
+  on the second it connects at once. No shell calls them yet.
+- **A start report.** `[P]` One log line per process, `start_report …`, written when the start has settled (ten
+  quiet seconds after the first request somebody made was answered) or two minutes after startup, whichever is
+  first: seconds from the process's start to the database open, the first migrated connection, the first
+  `engine_register` and the first answered request; peak memory at the register and at the report (and memory
+  now, on Linux); CPU seconds; share indexes proven, missing and not yet proven; index builds run. Numbers and a
+  few fixed words only: a value that is neither is written as `-`. Off with `TOPOS_START_REPORT=off`. It is the
+  measurement the rest of the cheap-restarts work is judged by. Tests: `tests/topos/test_start_report.py`.
+- **A node that sleeps when idle loads no model at start.** `[P]` With `TOPOS_IDLE_SLEEP_SECONDS` above 0, app
+  startup no longer loads the privacy filter ahead of any request and no longer imports torch. It starts no
+  prewarm task at all, so the prewarm status the shell reads stays at rest, as it does with the setting off. The
+  first row that needs the filter loads it, and the model cache bounds torch's thread pools before every load it makes
+  (`ModelCache.acquire` calls `torch_runtime.configure`), so the August deadlock's mitigation holds whichever way
+  torch arrives. `TOPOS_TORCH_AT_START` says so explicitly either way. Measured on an empty node: 220 MB at the
+  first register and 228 MB at its peak, against 341 to 354 MB at the register and a peak of about 1,150 MB
+  before. A node with idle sleep off starts exactly as it did; `SANITIZATION_PREWARM_ON_STARTUP` keeps its default.
+  The start report gains `torch_loaded` and `models_loaded`. Tests:
+  `tests/engine/test_torch_bound_before_every_load.py`, which also reads the source to hold every model
+  constructor in the package to the model cache's loaders.
+- **A start gate, off by default: serve first.** `[P]` With `TOPOS_START_GATE=on`, the work a start used to
+  begin on fixed delays waits until the start has settled: the first `engine_register` is out and no request a
+  person made has been in hand for `TOPOS_START_QUIET_SECONDS` (10), or `TOPOS_START_SETTLE_MAX_SECONDS` (120)
+  have passed since the register (since the process started, on a node that never registered). It then lets the
+  starters go two seconds apart, in order: builds of shares with no index, the refresh loop, pipeline recovery
+  and the graph reconcile, the pipeline lanes and their catch-up queueing, the first full index sweep, the
+  upgrade runner's heavy steps, the NSFW and PII sweeps, the two schedulers, the scope head's warm and the
+  privacy filter's load. Not held back: opening the database, connecting, registering, loading the sharing
+  runtime, the start-up basis check of each share's index, and storing a delivered write. "A request a person
+  made" is idle sleep's test (a control-plane request outside the fast lane; a local request that is not a
+  supervision read). Once settled it stays settled. It decides only when background work may begin; nothing
+  that decides what a request receives reads it. Off, every starter keeps its own fixed delay. The start report
+  gains `gate`, `settled_s` and `settled_by`. Tests: `tests/topos/test_start_gate.py`.
+- **Durable index debt, off by default.** `[P]` With `TOPOS_INDEX_DEBT_DURABLE=on`, the builds the refresh loop
+  owes are written to its state file as they are queued (`owed`: share id to cause words) and queued again at
+  the first observation after a start, for every share that is still an active search share. Two kinds of owed
+  build used to live only in memory and were lost when the process exited before they ran: one queued because
+  the browsing interests moved, and one queued because the facts moved (the new fact digest was kept at once, so
+  the next start saw no move). The share then served what it held, without what was new, until something else
+  rebuilt it. A process that dies inside an interest refresh (`interest_run_open`) asks for those shares' builds
+  at its next start. Off, the loop and its file are exactly as before. Tests:
+  `tests/topos/test_cheap_restarts_durable_debt.py`.
+- **The PII sweep's full walk is every six hours, not every start; off by default.** `[P]` The disclosure sweep
+  reads and hashes every row once after startup and every six hours, but "when did the last full walk finish"
+  was a local variable, so every start made one. With `TOPOS_DISCLOSURE_VERIFY_KEPT=on`, `engine_config` keeps
+  when the last finished full walk began and the layer version it ran under (`disclosure_sweep.verified`); a
+  start within six hours of that, under the same version, begins with a pending walk, and the next full walk comes when it
+  would have come had the process never stopped. Another layer version, a time in the future, an unreadable
+  value or a walk that did not finish all mean a full walk at once. Off, every start walks in full, as before.
+  Tests: `tests/topos/test_disclosure_verify_kept.py`.
+- **Idle sleep finishes a build it started, and is no longer held awake for good by one that cannot be made.**
+  `[P]` `TOPOS_IDLE_SLEEP_OWED_INDEX_MAX_SECONDS` (1800; read only while idle sleep is on). A share that should
+  have an index and is not proven served counts as work in hand for that long from when this process first saw
+  it owed, per share, starting again if it is served and later owed again. After that it is a recorded debt: the
+  node may ask to sleep, the log says how many it asked with, readiness goes on naming the share
+  (`unserved_grants`, `catching_up`), and the next start takes its build up again. With the bound on, a
+  share-index build that is running (the build slot is held) is work in hand too, so a sleep never cuts one;
+  and so is a start that the start gate has not yet settled. At 0 the rule is the one from before: an owed index
+  keeps the node awake for ever and a running build is not read. Nothing new is sent to the control plane.
+  Tests: `tests/topos/test_idle_sleep_owed_indexes.py`.
+- **A clean stop truncates the write-ahead log and says it was clean.** `[P]` After its writers have stopped, a
+  clean stop folds the database's write-ahead log back and truncates it, spending at most two seconds (SQLite's
+  wait for a busy database is capped at that, and a copy still running when it passes is interrupted, which
+  leaves a valid shorter log). Nothing checkpointed at stop before: a node with a 3.2 GiB database carried a
+  131 MiB log into its next start. `TOPOS_STOP_CHECKPOINT=off` skips it. A record beside the database,
+  `stop-state.json` (`clean`, `at`, `reason`, `version`), is written `clean: false` at each start and
+  `clean: true` at a clean stop, and the start report says `last_stop=clean|unclean|unknown`. Nothing else
+  reads the record: a node behaves the same after a clean stop and after a kill, and a test reads the package's
+  source to hold that. The record follows the report's switch (`TOPOS_START_REPORT=off`: neither read nor
+  written). Both act only on the database file the process has open, never on a default path.
+  Tests: `tests/topos/test_stop_state.py`.
+- **A pin on what every share index's basis binds.** `[P]` `tests/topos/test_index_basis_pin.py` fails when a
+  change moves the index format, the member-vector rule, the review guard's version, a rubric's or the
+  assessment model's revision, a fact catalog, the Off-limits closure's version or revision contract, the
+  protection clock's contract, or the set of fields a basis carries. Each of those makes every index built
+  before it stale at the next start, with each share refused until its index is rebuilt. That stays; the pin
+  makes it deliberate, and its message asks for a changelog note. It changes nothing an index is judged by.
+
+### Fixed
+- **A share's index is built once after a start.** `[P]` Two defects each built a missing index twice, measured
+  on one start as 149 s then 111 s for one share and 106 s then 88 s for another. The start-up queue asked again
+  for the share whose build was already running, which reads as a new owner change and is built once more;
+  `request_missing` now leaves out what is queued or building. And the refresh loop's restore, queued because the
+  file was gone, could run before the observation that would have settled it and rebuild a share the queue had
+  just published; `run_pending` now settles such an entry, with no build, when the index is there again and
+  passes the request path's own basis check (`check_own(members=False)`). Only a restore queued for a drop is
+  settled this way, never a build owed by an index that kept serving: the entry's causes are read again under
+  the loop's lock when it is settled, so a cause that arrived while the check ran keeps the entry owed and
+  built. A pass that builds nothing writes no receipt and spends no rate limit. What a recipient receives is unchanged: a request makes its own checks.
+- **A build file a dead run left is shredded when the runtime makes its index service**, not at the first sweep
+  ten seconds later. Such a file holds its members' term bags in plain text. A build of the running process is
+  never touched, and the shred never runs under the write gate (a caller that holds the gate gets it on a
+  thread of its own). Tests for both: `tests/topos/test_cheap_restarts_no_double_builds.py`.
+
+## [1.5.61] — 2026-11-30
+
+### Added
+- **Owner-only claim audit history.** `[S1]` Record future verification attempts,
+  Calibrate label actions, dismissals and skips, plus evidence-reference snapshots.
+  Migration 92 creates the metadata tables without backfilling history. Erasing
+  a record removes its history and incoming evidence references.
+- **Support-judgment regression diagnostics.** `[O]` A public synthetic challenge
+  checks whether the answer support judge distinguishes record dates from event
+  dates, required actions from completed actions, and facts attached to different
+  records. The opt-in local-model runner preserves verdicts and errors separately;
+  hermetic public tests cover its fixtures and accounting. This adds diagnostic
+  coverage, not a change to answer generation, grants, or the support prompt.
+
+### Fixed
+- **A grantee reads a topic cluster only when all its members come from sources the grant's scope covers.** `[P]`
+  On the scope `query` door, clusters were picked for a grantee by dimension label alone. A dimension spans tables
+  a scope does not (`memory` holds AI chats, coding sessions, messages and the journal), and a cluster's label is
+  written from its members' words. So a `messages:read` grantee got the label and size of a cluster built only
+  from ChatGPT and Claude Code sessions, and an AI-chats grantee one built only from iMessage. The quoted centre
+  text was already dropped; the label was not. `_load_ranked_clusters` now keeps a cluster below the owner only
+  when its `source_mix` is non-empty and inside the scope's `default_source_ids`. One outside member withholds the
+  whole cluster, and a cluster with no recorded mix is withheld. A scope that grants `topic_clusters` itself reads
+  them as before, and the owner (`owner_raw` or `owner_mode`) reads every cluster. Disclosure rule DR-75. Test:
+  `tests/query/test_topic_cluster_stays_inside_the_scope_sources.py` (its four leak cases fail without the fix).
+  Not covered: attention digests, time and availability items, and the complexity summary are also computed
+  over every record and served in summary mode.
+- **Failed verifier stage timing.** `[O]` Preserve elapsed reader, retrieval and
+  judge timings when a stage fails, so audits can distinguish where a check spent
+  its budget. Verification decisions, models and timeouts are unchanged.
+
+## [1.5.60] — 2026-11-24
+
+### Changed
+- **Fact packs keep current on every node by default.** `[D]` The automatic catch-up (topos#282) shipped off, so a
+  node's switched-on fact packs read new journal entries and messages only when the owner ran
+  `topos-node packs backfill`, or for the one source whose lane lists the `derivation` job. On a live node no pack
+  ran for 13 days after the last hand-started backfill, and the moments views built on them went empty. The switch
+  now reads as on wherever the owner never set it (`auto_catchup.DEFAULT_ENABLED`): about 12 minutes after records
+  land and go quiet, at most once an hour, the node reads them for the packs that are switched on, on the extractor
+  the owner picked. An owner's stored off is kept; `topos-node packs auto off` still needs one typed yes, and
+  `TOPOS_PACKS_AUTO_CATCHUP=off` still holds it off node-wide. The status says "on (the default)" until the owner
+  sets it (`enabled_set`). The first look reads 7 days back; older gaps stay a backfill. Owner ruling of
+  24 Nov 2026.
+
+## [1.5.59] — 2026-11-20
+
+### Changed
+- **A journal entry is Off-limits only when it names a whole Off-limits name.** `[P]` A journal entry was withheld
+  whole when any single word of an Off-limits name or alias appeared in it, in any case. So a name with an everyday
+  word in it hid every entry that used that word ("a taco place", "a 60-year-old"). On a copy of a live node, 84 of
+  712 journal entries were withheld from routines, and a daily summary lost an evening's entry. Entity boundary v11
+  (`EntityBoundary._hits_read`, `one_word_name`): a journal row now withholds only on a whole name or alias. That
+  still covers any case, doubled spaces, punctuation, and invisible or look-alike characters inside it. A name or
+  alias that is one word keeps all its forms: pet names, endings, possessives. One word of a longer name never
+  withholds there, bare or in a form. The same applies to interest labels and inferred fact values, which follow the
+  journal's rule; a label's own check still catches a part written as a name. On that copy, 10 of 712 are
+  withheld. Messages and every other kind keep the v8 rule. A journal entry that names an Off-limits person by first
+  or last name alone now releases; the owner accepted that. `VERSION` moves to v11, so every share index
+  re-qualifies once. Owner ruling of 20 Nov 2026.
+
+## [1.5.58] — 2026-11-19
+
+### Added
+- **A Grow journal entry keeps where it was written, for the owner only.** `[S1]` `[C]` `[P]` Grow's Cloud Function
+  will add `latitude`, `longitude` (WGS84 degrees), `location_accuracy_m` (metres) and `location_taken_at` (ISO 8601,
+  UTC) to a `grow_journal` app_ingest record when the entry has a position. Before this the time-log normalizer
+  dropped them and only the raw retention row kept them. Migration `journal_entries_coordinates_v1` adds the four
+  columns to `journal_entries`, nullable and additive. The normalizer validates them (both halves in range, or none
+  kept) and the time-log mapper and canonical store write them exact. Owner rulings of 18 Nov 2026 (DISCLOSURE_RULES
+  DR-77): "Only me", and the default grant never returns exact location. Only the owner's own app (`owner_app`, at the
+  `owner_raw` tier) reads them: its query rows and its table reads.
+  Every other caller goes without, including inside a raw table's `payload_json`, and a sort by them is dropped:
+  - journal grants and shared views (the disclosure list specs, the grantee query pipeline, the permissions_v2
+    `JournalEntryResult`);
+  - outside AI clients, routines and the owner's coding agent;
+  - an owner-grant app (DR-76);
+  - an unstamped relay call.
+
+  Nothing derived reads them: they are stripped from the records handed to enrichment, so no embedding, index, fact,
+  statistic or location fan-out holds a copy. New grant field transforms `coordinates_to_100m`, `coordinates_to_1km`
+  and `coordinates_to_10km` sit beside `timestamp_to_date` in `FILTER_CATALOG`, `uma_filters` and `query/disclosure.py`.
+  They keep 3, 2 or 1 decimal places, round both halves together, and raise the accuracy to the cell's radius. They
+  reach no grantee while `disclosure/coordinates.COORDINATES_SHAREABLE` is False, because the grantee paths drop the
+  columns first.
+  Delete scrubs the four columns. No reprocessing: no stored record carries a position yet.
+
+### Fixed
+- **A dated question reads the rows inside its dates.** `[P]` The canonical lane fetched the newest 50 rows that
+  matched a word of the question and only then kept the ones inside the window, so a window older than those 50
+  matched nothing: on a store of 61,000 coding-session messages, "what did I talk about with AI last week" came back
+  with no row from last week and 17 from this one. The window now goes to the fetch (`event_after` / `event_before`
+  on the canonical list adapters, compared as instants). The words that only say when ("last week", "Friday") and
+  the verb that names what the table records ("talk", "browse", "journal") are no longer things a row must contain;
+  with no subject left, the window is sampled across its whole length instead of from its newest hour. A subject absent from the
+  window still falls back to the ordinary fetch, flagged out of window.
+- **"What did I talk about / ask / discuss … yesterday" is a dated recall.** `[P]` For the owner it now takes the
+  strict path "what did I work on yesterday" already had: only rows inside the window, and an empty packet when the
+  store holds none, instead of 25 items from other months. The same holds for the other question-word recalls of the
+  owner's own activity ("what did I browse", "who did I text", "where did I go"). Frequency questions ("how often did
+  I talk to …") and a conversation with a particular person ("with my mom", "ask Sara") are unchanged.
+- **More plain time phrases get a window.** `[P]` `topos/query/time_phrases.py`: last night, this morning /
+  afternoon / evening, tonight, yesterday morning, the day before yesterday, N days / weeks / months / years ago,
+  weekdays ("on Monday", "last Friday", "since Monday"), this / last / over the weekend, this / last year, this / last
+  quarter, the last / past N months, the past few days, in the last hour, and a month name ("in October"). All of
+  these ran with no window before; "the day before yesterday" ran with 1970 through two days ago. A period that has
+  not started ("tonight" at noon, "this weekend" on a Thursday, "December 2027") and a bare day of the month ("on the
+  5th") are still not read.
+- **A written date is the caller's calendar day.** `[P]` "On November 18" was cut at UTC midnight while "yesterday"
+  was cut at the caller's, so one day asked two ways returned different rows; the edges moved by "before", "after"
+  and "since" had the same fault. Both follow the `now` the caller sends. With no caller clock they are UTC as before.
+- **Deleting a Grow time-log entry with its lineage now removes its raw retention row.** `[O]` The entry is named
+  `tl-<grow id>` and the raw row is keyed by the Grow id, so the upstream sweep never matched it. After the owner
+  deleted the entry, the raw row kept the entry's text, and from now on its position. `data_explorer_row_delete` now
+  also deletes the source's `raw_*` row under the id the entry was minted from
+  (`journal_time_log_normalize.time_log_raw_record_id`), and only when the entry's id is exactly `tl-` plus its
+  recorded `session_num`. A row-only delete keeps raw rows, as before.
+
+## [1.5.57] — 2026-11-18
+
+### Added
+- **The control plane can run an app's chat on the owner's local models.** `[P]` Two relay types, `model_catalog` and
+  `model_chat`, answer only the control-plane relay principal; a local HTTP caller, an owner app or an owner agent gets
+  `relay_required`. The catalog lists the local Ollama's text models (cloud aliases and embedding models are left out,
+  and a model is checked again just before it runs). Chat runs one of them on the caller's messages alone, with no owner
+  retrieval, tools, memory or fallback, through the same admission queue as the owner's own work. A provider error
+  crosses the relay as a fixed error, never its text. The control plane keeps model access off by default and treats
+  these types as pending until a node release that has them is pinned. Owner chat is unchanged.
+
+### Changed
+- **The release gate refuses a Rig D control-plane tree behind main's rig code.** `[O]` Before the rig starts,
+  `scripts/run_any_to_any_release.py` fetches control-plane main and stops when `A2A_RIG_CP_TREE` lacks main's newest
+  `scripts/a2a_rig` commit; a tree ahead of main is accepted. 1.5.55 and 1.5.56 ran on a tree from 23 Oct whose runner
+  still timed each owner's offline probes in a window of its own, and 1.5.56 failed M3 twice on that alone. The rig's
+  warnings (control-plane#252: M3 warns, not fails, when two owners' medians are under 10 ms apart) are printed after
+  a pass and kept in `node-release-gate.json`; the pass and the status line are unchanged.
+
+### Fixed
+- **A restarted node is back on the control plane about 20 s sooner.** `[O]` Before it connects, the node seeds the
+  device-info snapshot its client answers from when the app loop is too slow. That seed waited for the first storage
+  walk of the whole database (up to 20 s since 1.5.30, and a multi-GB database takes all of it), and was then dropped:
+  the service answers a model and the seed was kept only as a dict, so it never landed after it was added in 1.3.55.
+  The seed now skips the walk (no sizes; the first real answer brings them, and the walk starts behind the seed), it
+  lands, and the client starts at once. On the 1.5.56 install restart the node was off the control plane for 32 s,
+  20.2 s of it this wait.
+
+## [1.5.56] — 2026-11-17
+
+### Added
+- **The owner's app can read one journal entry by its id.** `[P]`
+  `get_table_rows` on `journal_entries` now takes the row filter `entry_id`, inside the same
+  dataset scope as every other read, so the viewer's journal page opens the entry a timeline
+  card points to. Other journal columns are still refused. The control plane must allow the
+  same filter before it reaches the node.
+
+### Fixed
+- **Keep Codex Desktop requests that share a text block with ambient browser context.** `[O]`
+  The importer removes the complete browser-context wrapper while retaining the human request.
+  `sources sync --session PATH --replay` recovers skipped messages from one enabled coding source
+  without changing its normal incremental checkpoint or file cursors.
+
+## [1.5.55] — 2026-11-13
+
+### Added
+- **An app can hold an owner grant: `topos-node agents add <app> --reads everything`.** `[O]` (DR-76)
+  The app then reads what a coding tool connected to this Topos reads: a search of every kind of record (not
+  only messages and journals), counts and sources. On top of that it reads the facts of every pack you switch
+  on and the turns around a message. Off-limits people and sensitive kinds stay held back, as they do from a
+  coding tool. Nothing else changes: the app is enrolled on your terminal after a yes to a question that says
+  all this, it reaches only the dispatch door on the owner socket, every read is recorded under its name, and it
+  writes nothing unless you also give it `--feedback`. A grant stored before this release reads what it did.
+  `topos-node agents add <app> --reads ...` with narrower words, or `agents disconnect <app>`, takes it back.
+
+### Fixed
+- **A pack is switched, and its history read, only with the owner's yes, over every local door.** `[E:derivation]` `[O]`
+  `PUT /v1/signal/derivation/packs/{id}` and the single-batch `POST /v1/signal/derivation/packs/{id}/backfill`
+  asked a TCP caller for the API key and nothing else, so a local process holding the key could switch a pack on
+  or off (an outward one too, by sending `consent: true`) or read history with no person asked. Both now answer
+  only the owner socket, from a peer that may change things (the app, or a yes the owner just gave on a
+  terminal), as `packs on`/`off` and a run's start already did; anything else gets 403
+  `owner_confirmation_required`. The web app's switch and backfill are relay messages and are unchanged.
+
+## [1.5.54] — 2026-11-12
+
+### Added
+- **A private source from your own JSON, JSONL or CSV file, with no account or developer key.** `[O]` `sources infer` drafts a definition from a sample, `sources add --check` validates it, `sources add --open-terminal` asks the owner once in a Terminal window, and `sources inspect` shows what was installed. See `docs/private-sources.md`.
+- **A fact pack goes from a drafted file to reading your records with one yes: `topos-node packs add FILE --on --backfill 30d`.** `[E:derivation]` `[O]`
+  Until now a pack you added could only be switched on in the app, which needs a Dialogues account, and reading
+  its history was a second command with a second question. Now one question names every effect (the pack is
+  added, it is switched on now, that much history is read) and asks `[y/N]` once on your terminal. After the yes
+  the command reports each step (`added`, `switched_on`, `backfill_started`). A step that fails leaves the steps
+  before it done and says where things stand: a pack that cannot be switched on is added and switched off, and
+  no history is read. Without `--on` the command does what it did before. See `docs/custom-fact-packs.md`.
+  - *A coding agent can prepare it; these commands give it no way to approve it.* `packs add --check --json FILE` says what the file
+    declares and what adding it would do, for a program to read. `packs try FILE` runs the file's own examples.
+    Neither needs you. `packs add ... --open-terminal` opens a Terminal window (macOS) where the question is
+    waiting; the agent's command ends at once with exit code 2 and writes nothing. The window is tied to the
+    file as it was checked, so a file that changes before you answer is refused. There is no option that
+    answers for you.
+  - *`topos-node packs try FILE` tests a draft on your local model and writes nothing.* It runs only the texts
+    under the file's `eval.gold` and `eval.negative_controls` (invented text in the file, none of your records)
+    through the prompt and parser a real run uses, and says for each what was expected, what came back, and
+    pass or fail. A gold example passes when every fact it expects comes back; a negative control passes when
+    nothing does. It runs inside your Topos and waits its turn for the model, at most 20 examples per call,
+    and never loads a model ahead of time or keeps one loaded. It does not run the check Topos makes on each
+    fact before storing it, and a pass says nothing about how the pack reads your own records.
+  - *`topos-node packs on ID` and `packs off ID` switch a pack from a terminal.* Each shows what it will do and
+    asks once; a coding agent's own request to the switch is refused. `on` records exactly what the app's
+    switch records, and for a pack you added it switches on only the definition you were shown: a file that
+    changed after your yes stays off. A pack that writes about other people is not switched on here; its
+    consent stays in the app.
+  - *`--check --json` lists the words that send a record to the pack.* A record goes to the model for a pack
+    when it holds one of the pack's routing phrases or one of its routing words, and the words include every
+    word of the pack's own gold examples. An everyday word there ("every", "today") sends most of your records
+    to the model. The list is the engine's own, so a drafter can see it and reword. It counts none of your
+    records.
+
+## [1.5.53] — 2026-11-12
+
+### Added
+- [P] Owner-installed fact packs appear automatically in the person-sharing grant editor. Explicit selective-facts/v3 consent carries an owner-local schema and exact installation revision; existing v1/v2 grants keep their original scope. Removed, changed, reinstalled or disabled packs stop sharing immediately, and all source and owner protections remain in force.
+- [D] New custom-pack facts record the producing definition digest. A fresh extraction replaces an older unstamped or differently stamped fact using only its fresh evidence. Existing facts are not relabelled or automatically reprocessed; an owner may run a pack backfill. No invalidation of existing bundled or app outputs.
+
+## [1.5.52] — 2026-11-12
+
+### Fixed
+- **Home self-coherence includes legacy journal timestamps.** `[O]` Uses the same
+  node-local timestamp interpretation as Calibrate, instead of dropping sources
+  without an explicit offset. Missing or invalid timestamps still do not vote.
+
+### Added
+- **Configurable self-coherence rolling window.** `[O]` Owner dashboard requests
+  accept `coherence_window_days` from 30 through 365, defaulting to 30. The response
+  reports the actual window; comparison rules and owner-only access are unchanged.
+
+## [1.5.51] — 2026-11-12
+
+### Added
+- **You can add a fact pack of your own from a file: `topos-node packs add my-pack.yaml`.** `[E:derivation]` `[O]`
+  A fact pack tells Topos one kind of fact to look for in your records. Until now the only packs were the ones
+  Topos ships. `packs add` checks a YAML file, shows what the pack would read and write, asks `[y/N]` once on
+  your terminal, and copies the file to `fact-packs/` beside the node's environment file. The node needs no
+  restart. `packs add --check FILE` only checks the file and adds nothing; `packs remove ID` takes a pack out
+  again and keeps the facts it wrote. See `docs/custom-fact-packs.md` and the example beside it.
+  - *It starts switched off, and reads nothing until you switch it on.* You switch it on in the app's Fact
+    packs page, like any pack. Topos never samples your records to suggest it, as it can for a shipped pack
+    that is off. The switch records the exact definition you switched on: if the file changes, is removed
+    (also when the same file is added again) or stops validating, the pack is switched off and reads nothing
+    until you switch it on again. From that moment no app reads the facts it wrote earlier either, until you
+    switch it on again.
+  - *It cannot take the place of a pack Topos ships.* Its id and its predicates must start with `custom.`,
+    which no shipped pack uses, so neither today's packs nor a later release's can be shadowed or replaced.
+  - *A file that is not a valid pack is refused* with one sentence saying what is wrong, and nothing is
+    written. That includes a file the YAML reader itself cannot read: a date that does not exist, a number
+    thousands of digits long, brackets nested without end. Every part of the file Topos reads is checked, and
+    the title must be one plain line, because it heads what you are asked to approve. If a file already in
+    the directory stops validating, `packs list` names it, and every other pack keeps working and keeps its
+    switch, the other packs you added included.
+  - *The same rules as a shipped pack.* It describes you only, its facts are stored owner-only with the
+    sensitivity the pack declares, and a fact about another person is held for review instead of written.
+    Which facts are special-class rests on what the file declares, which `packs add` shows you before it asks.
+  - *Who reads its facts.* An app reads them only through a grant that names the pack, with special-class
+    facts and anything Off-limits held back, as for a shipped pack. A grant names the pack's id, not its
+    definition: if an app's grant already names the id you are adding, `packs add` says how many apps that
+    is before it asks, because that grant will cover the new definition once you switch the pack on. A coding
+    agent you connected and your routines are not apps and need no grant: an answer Topos gives them can
+    draw on this pack's facts, exactly as it can on a shipped pack's, and nothing is held back from them
+    (owner ruling DR-74, 12 Nov 2026).
+  - *Marks and clean-up work as for a shipped pack.* An app records your reaction and rank on its facts only
+    with a `--feedback` grant naming the pack; `packs retract-reactions` counts and ends its facts by the same
+    rules; and it never reads the turns before a message, which DR-62 rules for the two Moments packs only.
+  - *Not in a share with another person yet.* The fact categories a share can name are a fixed list, and a
+    pack you add is not on it, so its facts are refused for every share.
+  - *An app cannot add one.* Only the `packs add` command writes to the pack directory, and it asks a person
+    on a terminal. There is no route, relay message or tool for it.
+  - *Limits.* Stated facts only (no `synthesis`), up to 20 packs of 256 KB each, 50 predicates per pack. The
+    quick fact lookup that answers some questions without the model covers shipped packs only.
+
+## [1.5.50] — 2026-11-11
+
+### Added
+- **`topos-node sources`: iMessage, Signal and the browser extensions' sources, by the id the app uses.** `[O]`
+  A node with no account could turn on only its coding tool's own history: `sources enable` served the three
+  transcript sources and answered 404 for everything else, because the web app turns Messages and Signal on
+  through the control plane. A setup prompt that says "also set up iMessage" had nothing to call.
+  `topos-node sources list` now shows every source that can be turned on from a terminal (id, name, on or off,
+  what is missing), and `preview` / `enable` / `pause` / `resume` / `sync` take `imessage`, `signal`,
+  `browser_visits`, `browser_events` and `chatgpt_ui_conversation` as well. The word may be the registry id, the
+  name the app shows, or what a person types ("iMessage Sync", "Browser History Plugin", "ChatGPT Shadow"):
+  `sources/setup_catalog.py` is the one table, pinned to the registry by `tests/sources/test_setup_catalog.py`.
+  - *iMessage and Signal ask the person.* They hold other people's words. `enable` shows how many messages
+    there are and how many the chosen window (`--backfill 30d | all`) would read, says what is kept and that a
+    connected coding assistant can then read it, and asks `[y/N]` on the terminal. The owner-socket doors
+    (`POST /api/local/owner/sources/{imessage|signal}/{preview,enable,resume,sync}`) are `dangerous` in the
+    census and check the confirmed peer themselves, so they are refused without the Topos app or that yes, with
+    `TOPOS_OWNER_DOOR_SPLIT` off too. Without a terminal (a coding agent's shell) the command exits 2 with
+    `human.say`, having counted nothing; `enable --open-terminal` opens the window where the question waits, as
+    `agents add --open-terminal` does. `pause` needs no confirmation: it only stops reading.
+  - *A source this process cannot read is refused before anything is written*, with a code and one sentence:
+    `full_disk_access_needed` (macOS gives Messages only to a process with Full Disk Access; a node run as a
+    background service does not have it until the person grants it), `messages_not_found`, `signal_not_found`,
+    `signal_reader_missing`, `signal_key_unavailable`. No install row, settings row, schedule or job exists
+    after a refusal. `sources list` shows the same code under `needs` and never asks the Keychain for a key.
+  - *What `enable` does.* The bundled install row, the settings row, the first sync through the existing
+    local-sync job, and for iMessage the hourly schedule. Signal is still not scheduled (every read asks the
+    Keychain for Signal's key): enabling reads once, `sources sync signal` reads again.
+  - *Extensions.* The node cannot install a browser extension. `sources enable browser_visits` answers
+    `connected` when the extension's key is enrolled, and otherwise exits 2 with the three steps that are the
+    person's and the `topos-node pushers add <app> --sources …` command for that app.
+  - Measured on a HOME-redirected node with no account (`mode: local`), an invented Messages database and an
+    invented Signal database encrypted with SQLCipher: both sources turned on through a pseudo-terminal yes,
+    4 + 4 rows landed under the local identity, the iMessage schedule row was written, and an enrolled coding
+    agent's `query_scope(messages:read, raw)` returned rows from both. Not observed: a real Full Disk Access
+    grant to a service-run node, and the Keychain request for a real Signal key.
+- **An experimental, separately started gateway that bounds requests to one local model provider.** `[O]`
+  Chat and generation requests sent straight to the provider bypass the Engine HTTP worker budget. A new
+  program, `python -m topos.compute.gateway`, can stand in front of one loopback provider for controlled
+  testing: streaming and non-streaming `/api/chat` and `/api/generate` share one first-in-first-out queue
+  (4 waiting) and one active-request limit (1), the same defaults and the same `compute_busy` /
+  `compute_unavailable` answers as the Engine budget. Nothing changes for a node that does not start it:
+  the node never imports, starts or configures it, no setting turns it on, and
+  `tests/engine/test_provider_gateway_opt_in.py` fails if that stops being true.
+  - *What it guarantees.* An id for each request, and none of its content, is written to a private journal
+    before the request is sent. A request cancelled while queued is never sent. A reply that ends without the provider's `done` leaves the gateway refusing
+    new work, and that state survives a restart: there is no automatic recovery or reset. Two gateways cannot
+    share a state directory.
+  - *What it never does.* It sends the provider nothing by itself and adds nothing to a request. It refuses
+    (400) a request that only loads, warms, unloads or pins a model: no prompt, no messages, or a negative
+    `keep_alive`. It listens on 127.0.0.1 only, needs a bearer secret of 32 characters or more in
+    `TOPOS_PROVIDER_GATEWAY_TOKEN`, follows no redirect and proxies no model-management route.
+  - *What it is not.* Not a drop-in replacement for the provider, not a whole-GPU limit, and not tried
+    against a real model. Do not point the node's own provider setting at it. See
+    `docs/provider-admission-gateway.md`.
+- **An app you connect can keep your reaction and rank on a fact, if you let it** (DR-72). `[P] [O]`
+  An app that shows you your facts (it reads them with `pack_facts`) can now save two things you put on one: a
+  reaction (`love`, `like`, `sad` or `down`) and a rank (a whole number from -3 to 3). Until now an app could only
+  read, so anything you marked stayed inside that app.
+  - *You give it, separately from reading.* `topos-node agents add <name> --reads facts:<pack>,... --feedback
+    facts:<pack>,...`. The question you say yes to lists what the app can read and then what it can record.
+    It also says that other apps that can read those facts see what is recorded. `--reads` alone never gives it, a
+    pack under `--feedback` must also be under `--reads`, and connecting the app again without `--feedback` takes it
+    away. No app has it until you run this. `topos-node agents list` now shows, for each app, what it reads and
+    what it may record (`--json` too).
+  - *What the app sends.* `fact_feedback` on the dispatch door: `{"fact_id", "reaction"?, "rank"?}`. A field it
+    leaves out stays as it was. `"reaction": null` takes the reaction back; `"rank": 0` takes the rank back. Sending
+    the same value twice changes nothing, so a retry cannot undo itself.
+  - *Only on a fact it can read.* The write is accepted only for a fact `pack_facts` would give that app at that
+    moment. A fact from another pack, a fact Off-limits holds back, a sensitive fact, a replaced fact and an id that
+    does not exist all get the same answer (`404 fact_not_available`), so the write cannot be used to find out
+    whether a fact exists. An app with reads only is refused.
+  - *What is kept.* One row per fact in a new table, `fact_feedback`: the reaction, the rank, when, and which app.
+    The fact itself is never changed: not its text, its confidence or its dates. `pack_facts` now returns `reaction`
+    and `rank` with every fact (null when there is none) to every app that can read that fact, and to the Topos app;
+    it never says which app recorded them, and the node sorts nothing by them. Another app you gave `--feedback`
+    for the same pack can change them.
+  - *When a fact is replaced.* If a pack run replaces a fact with a newer one, the reaction and rank stay with the
+    old fact and are no longer shown; the new fact starts with none.
+  - *When a fact is erased.* If you remove a record or a whole source and a fact goes with it, the reaction and
+    rank on that fact are deleted in the same step, with the time and the app's name. Nothing is kept under the
+    id of a fact the node no longer has.
+  - *On upgrade.* No step and no migration: the table is created the first time an app records something. Apps you
+    already connected keep their reads and cannot record until you connect them again with `--feedback`.
+- **The two Moments packs read your message with the three turns before it, and the joy pack hears a thank-you.** `[E:derivation]` `[P]`
+  Owner ruling DR-62 (26 Oct 2026). "Wow. Okay." or "Thank you!!" says little alone, and a fact pack read one
+  message at a time, so most of what a conversation makes plain was missed, and a message of 15 characters or
+  fewer was never read at all. `moments.tension` and `moments.joy` now read a message you wrote in a two-party
+  iMessage conversation together with the 3 turns before it from the last 7 days, each labelled OWNER or with
+  the other person's contact name. These two packs also read your short messages, when they have such turns.
+  Nothing changes for any other pack, and the upgrade switches no pack on. A Moments pack you have not turned
+  on is read only by the trial behind its enable offer, as before; that trial now reads the way the pack will,
+  so it too sees the turns and your short messages.
+  - *It needs the fact check.* The ruling is for a reading the fact check verifies against the same turns. With
+    the fact check switched off (`TOPOS_DERIVATION_VERIFY=off`) the two packs read exactly as in 1.5.49: one
+    message at a time, no turns, no short messages, no thank-word rule and no recipient label; the prompts,
+    what the parser keeps and what is written are the same, except the template stamp: facts and ledger rows
+    written by any pack carry `shadow-11` where 1.5.49 wrote `shadow-10`. A finding read with turns whose
+    fact-check call fails is not written; read alone it is still stored and flagged, as before.
+  - *Only a chat Messages names a direct chat; not Signal yet.* The ruling names iMessage and Signal. A group
+    in which only one other member has written cannot be told from a two-party conversation by counting who
+    wrote, so a conversation gets turns only when one of its stored rows (your message, or one read for its
+    turns) carries the name Messages gives a direct chat (`chat_guid` `<service>;-;<id>`). A conversation whose
+    rows have no metadata or no chat name, such as an older import, gets none; one row naming a group takes
+    them away. Signal conversations get no turns in this release: nothing Topos stores for a Signal message
+    says whether its conversation is a group. Signal follows once its reader stores the same.
+  - *What is never a turn.* A system row, a reaction (a "Loved …" row repeats another message under the
+    reactor's name, so it is stepped over), a row you excluded, one tagged NSFW, one your Off-limits list
+    protects. No turns at all with an Off-limits person, in a group (more than one other person has written,
+    or Messages itself names the chat a group), in a conversation no stored row names a direct chat, in Signal
+    or any other messenger, an AI chat, a journal or a transcript, or for a message that is itself a reaction. Any error means no turns, never a failed batch. A
+    long batch looks at your exclusions and Off-limits list again every 30 seconds, and a finding is not
+    written when you excluded one of its turns while it was being read.
+  - *Only your words are evidence.* A finding whose quote is not in your own message, or that is about anyone
+    but you, is dropped before it is checked; the fact check reads the same turns; if it decides the finding is
+    about the other person, the finding is rejected, not sent to review. The other person can appear only as
+    who the moment is with. The description may name the situation; it never quotes them: a finding in which
+    any text field repeats 4 words in a row of the other person's turn (a turn of 2 or 3 words: the whole
+    turn) is dropped before it is checked, unless your own message has the same words. Case, punctuation and
+    spacing do not matter; a script written without spaces is counted by character. Dropped findings are
+    counted (`context_copied`), and their text is not kept or logged. The prompt asks the model not to copy.
+    A date the model gives for the moment is kept only as a YYYY-MM-DD date; anything else there is dropped
+    and the finding kept.
+  - *The training ledger.* Every judged finding leaves a row in `derivation_training_ledger`, which keeps no
+    turns to take it out by. For a finding read with turns the row keeps its status, your quote and the date,
+    and no value, no fact-check reason (a fixed line instead: the checker read the turns and its reason could
+    repeat them) and no name in `about` (`other`, not `other:<name>`). Findings read from one message alone
+    are logged as before.
+  - *No conflict queued from turns.* A finding read with turns that would contradict a stronger fact already
+    held is counted (`context_conflict_dropped`) and dropped; the fact held stands. It used to wait in the
+    conflict queue (`fact_conflicts`), whose row keeps the value with no sources and no turns, so excluding a
+    turn would not have taken it out, and accepting it would have made a fact no turn protects. A finding read
+    from one message alone is queued as before.
+  - *Moments never shows the other person's words.* The fact rests on your message alone. The turns are kept
+    beside it as `context_refs` and only protect it: excluding, deleting or scrubbing one, or retention removing
+    it, takes the fact out, and an app's `pack_facts` read leaves the fact out when one is protected, names an
+    Off-limits person, is tagged NSFW or is gone. They are never a source and never an excerpt.
+  - *Not shared through a grant.* A fact read with turns is refused by the all-category fact grants of 1.5.49
+    (`fact_lineage_unsupported`), and so is any fact derived from it: that door checks a fact's sources, and
+    the turns are not sources. A Moments fact read alone is shared as before.
+  - *A thank-you.* When a message you sent has a thank-word (thank, thanks, thx, appreciate, appreciated,
+    grateful), `moments.joy` gets one more rule, and in a direct message the gratitude is tied to the person you
+    sent it to. Only while the fact check is on, like the turns. Every other message, and every journal entry
+    and AI chat turn, gets the prompt it had.
+  - *Enable offers and the node log.* An enable offer keeps no example of a finding read with turns: the offer
+    counts it (`examples_withheld`) and shows the examples read from one message alone, as before. The log line
+    for a new offer holds its numbers only; it used to carry the examples too.
+  - *Every path reads the same way:* new records, the catch-up, the trial behind an enable offer, a backfill
+    (with `--since` too) and the automatic catch-up; the count shown before a backfill counts a short message
+    only where the run would read it. A pack that Topos Facts reads is given the one record, as before, so it
+    has no turns and no short messages.
+  - *Switches.* `TOPOS_DERIVATION_CONTEXT_TURNS` (3; it can lower the number, never raise it; 0 is one message
+    at a time, as before), `TOPOS_DERIVATION_CONTEXT_PACKS` (the two packs; it can narrow the list, never add to
+    it), `TOPOS_DERIVATION_CONTEXT_SITUATION` (true). With 0 turns and no thank-word every prompt is byte for
+    byte what it was, and so is every prompt while the fact check is off. Template `shadow-11`.
+    `no-invalidation`: nothing already written is wrong, and messages already read are not read again; your
+    short messages, never read before, are new to these two packs.
+- **`topos-node packs retract-reactions`: end the facts a pack stored from a reaction you sent in Messages.**
+  `[E:derivation]` `[O]` Fact packs no longer read a reaction the owner sent (the fix below), but a fact stored
+  from one before that fix stays where it is. This command counts those facts and, when you say so, ends them.
+  - *What it counts.* A standing pack fact whose every source record is a reaction the owner sent, by the same
+    test the packs and the commitments lane apply (the marker Messages puts on the stored row, or the English
+    text form). A fact with any other source (a journal entry, a message you typed, a contact's message, a
+    record that is no longer stored) is left alone. The packs also skip a message whose stored metadata
+    cannot be read; that alone does not end a fact here: a message counts as a reaction only when its
+    metadata can be read and carries the marker, or its words are the text form. A fact read from a message
+    of that kind is left, counted apart and said.
+  - *What it leaves although the fact names only reactions.* A fact you made yourself in the app (confirmed,
+    corrected, revised, added from an assertion held for review, or given another author): counted apart and
+    said. A fact you marked in an app with a reaction or a rank of your own: counted apart and said. A fact
+    about when you are active, which cites records for their time and not their words: counted apart and
+    said. And a fact whose list of records is not the whole story, or cannot be shown to be. The list falls
+    short in four ways: an event told again in a later record keeps only the later record in its list; a
+    record can change a detail of a fact without joining its list; a fact read a second time within seven
+    days by the same model stores nothing at all, so a fact first read from a reaction and then from a
+    message you typed still names only the reaction; and a reading that disagrees with the fact at lower
+    confidence (a message you typed that tells the same event with one more detail) is held for review and
+    stores nothing. Topos keeps its own log of every reading that reached the fact writer, stored or not. A
+    fact is ended only when that log accounts for it: the log holds the fact's first store and each later
+    merge, every one from a reaction you sent; it holds no reading from any other record of the same value
+    or, for a kind of fact that holds many values or is an event, of the same one; and no reading held for
+    review names the fact, whatever became of it. When the log shows another record, is missing a store, or
+    is not there, the fact is left, counted apart and said. So is a fact stored before a retention floor was
+    applied (`POST /v1/sources/retention`: keep a source's data only from a date onward), or while one is
+    being applied: the floor deletes the log's rows for the messages it removes, so the log is then known to
+    be short. Removing a source or a single record leaves the log as it is.
+  - *By itself it only counts.* `topos-node packs retract-reactions` prints pack ids and counts, needs no
+    terminal and writes nothing (`--json` for the same as data). It never prints a fact or a message.
+  - *`--apply` ends them, after asking you.* It shows the count, asks `[y/N]` once on a terminal, and sends one
+    confirmed change that carries the count you were shown; if the count has changed since, nothing is ended.
+    The facts are judged once more when the change holds the write gate, so a message you typed that is read,
+    or a mark you make in an app, while the change waits its turn keeps its fact (reported as changed).
+    Without a terminal it exits 2 and asks no one. No flag or environment variable answers for you. The route is
+    `POST /v1/signal/derivation/reaction-facts/retract`: `dangerous` in the owner socket's census, and it checks
+    the confirmed peer itself. `GET /v1/signal/derivation/reaction-facts` is the count, an open read.
+  - *What ending means.* The fact is closed as of now, the way a superseded fact is: its row and its value stay
+    in the history. No row is deleted, no message is touched and no tombstone is written, so the same value
+    read later from a message you typed can be stored again. The reaction itself is not read again, so a later
+    backfill does not bring an ended fact back. The write goes through the write gate, in one commit.
+  - *Nothing runs by itself.* An upgrade ends no fact; only this command does, on your yes.
+  - *What ending does not put back.* If a fact stored from a reaction took the place of an earlier fact (a
+    reaction's value replaced what you had typed), the earlier fact stays closed. If a reaction changed a
+    detail of a fact you also wrote yourself, that fact is left as it is, with the changed detail. The command
+    says both before it asks. Finding and restoring these is not built.
+  - Limits: facts that did not come from a pack are not looked at. Assertions held for review and the training
+    ledger's rows from a reaction stay. A fact you marked in an app is kept whatever the mark says, a thumbs
+    down included (the owner has not ruled otherwise); the marks are read from the table by its name, since
+    the change that records them is not part of this one. A fact stored from a reaction that Topos's log has
+    no store for is left and counted, so a node whose log was cleared ends nothing with this command. Once a
+    reaction has changed a detail of a fact, any reading of the same kind of fact from another record that
+    was not stored keeps it, which is wider than a repeat of that fact. For sharing, an ended fact is a
+    closed fact the node has no rule for,
+    and such a fact withholds the message it names: the reaction it was read from is not released to a share
+    from then on (the owner has not ruled otherwise; a test now pins it). The English text form is wider than
+    a reaction: a message you typed that starts with a reaction word and a curly quote and ends with a curly
+    quote (`Loved “one title” and now reading “another”`) reads as a reaction too, even when Messages marked
+    the row as ordinary. The packs skip such a message, and a fact read only from it is counted here and ended
+    on your yes; you are shown counts, not the facts, so you cannot pick it out first. The writer still
+    replaces an event's list of records when the event is told again (not fixed here; this command reads
+    Topos's log to get around it). An edit you make to a fact in the app that leaves it exactly as it was
+    leaves no mark on it, so it cannot be seen and does not keep the fact. Facts that Topos builds from other
+    facts (a summary of your work history or of how visible your work is, `work.venture_history` and
+    `work.professional_visibility`) are not looked at, and stay standing when a fact they were built from is
+    ended. A retention floor that was lifted afterwards takes its record with it, so the log it shortened is
+    then read as whole. The facts are judged again once the change holds the write gate, but the fact lanes
+    write their log without the gate: a reading committed in the moment between that judgement and the
+    change is not seen. Not run on a real node: the tests use an invented database, a stubbed model and the
+    real owner socket gate.
+- **Sharing: three optional changes to what a share's search finds and what its answer writer is shown, each behind a switch that is off by default** (`SEARCH_PLURAL_FOLD`, `SEARCH_REQUEST_WORDS`, `ANSWER_SHARED_CONTEXT`; the parts of draft topos#102 that need no model to decide). `[P]` A question to a share could miss material the share permits: "What projects?" did not find an item that says "project", a request's own words ("Can you tell me about ...") matched items that share only those words, and the answer writer was shown the first 420 characters of every item however short the others were, cut wherever that fell. Nothing changes until a switch is set, and none of them changes what a share permits: each reads only records the share already releases, and every item still passes the same checks.
+  - *`TOPOS_PERMISSIONS_V2_SEARCH_PLURAL_FOLD=true`.* A share's word search (named search, batch and answers) also matches a query word's regular English plural or singular: "projects" finds "project", "hobby" finds "hobbies", "boxes" finds "box". The forms are made from the query word and looked up in the word counts the share's index already stores for the items inside the request's time window, so nothing is rebuilt, and an item outside the share or outside the window cannot lend a form or move a score. Plural forms only: no stems, no synonyms, no irregular plurals ("leaf" and "leaves" stay apart), and "news" is not "new". It cannot tell a name from a word, so a surname that is a first name with an "s" meets that first name. It reads spelling, not meaning, so it also joins a few words that are no plural of each other: any word of four or more letters ending in "s" is read as a possible plural ("lens" also matches "len"), and any word of three or more letters also matches itself with "-s" or "-es" ("los" also matches "loses"). A stored word that two words of one question both reach ("potatos" and "potatoes" both reach "potato") is counted once, and a question word that is itself a form of another ("lens" beside "len") still brings its own forms ("lenses").
+  - *`TOPOS_PERMISSIONS_V2_SEARCH_REQUEST_WORDS=true`.* The word search leaves out the words a request is phrased with (can, could, would, should, how, about, tell, please, give, show, summarize, summarise, describe) when the question has any other word, so an item that shares only those with the question is not found by words. The meaning search still reads the whole question. This one can return fewer permitted items: a subject that is itself one of those words (a show, a can) is no longer matched by words.
+  - *`TOPOS_PERMISSIONS_V2_ANSWER_SHARED_CONTEXT=true`.* The room the answer prompt gives the items' text is shared between them: a short item's unused room goes to the long ones in equal shares, no item gets less room than before, and the whole is what the same number of items (eight when there are fewer) could take before, so the prompt's ceiling does not move. An item that still does not fit ends at its last whole sentence that fits. When the whole sentences that fit would fill less than half the item's room (its first sentence does not fit, or a short opening is followed by one long sentence, the shape of a chat message or an AI-chat reply), it is cut at its room, as before, and that cut can fall inside a sentence. An item can show less text than the fixed cut did, even though its room is no smaller: the sentence that does not fit is left out whole and the room it leaves is not handed on. Eight long items of 43-character sentences show 386 characters each, against 420; the worst case is half of what the fixed cut showed, 210 characters against 420. The same holds for the supporting line of a fact, a goal or a relationship (at the worst 80 characters against 160). The Off-limits item filter (`ANSWER_PROTECTED_ITEM_FILTER`) reads every item exactly as the prompt will show it, again after a withheld item's room has gone to the others. The writer's instructions and template version are unchanged; the owner's private receipt says `context_budget: shared` on every answer job while it is on, whether or not that job came to write a prompt.
+  - *Measured, and not measured.* On the frozen synthetic word-search corpus of topos#102 (640 cases, no embeddings, no model; run on 11 Nov 2026 against this code): with everything off the relevant item came first in 160 of the 320 cases that have one and was among those returned in 176; with the plural switch 220 and 266; with both search switches 266 and 266. Of the 320 cases that have no relevant item, 192 returned nothing with the request-word switch off and all 320 with it on. That corpus was written for the draft and was read while this was built, so it is not a fresh test, and it has no meaning search. No model ran: whether answers get better with any of the three is not measured, which is why all three are off. Left out of topos#102 because they need a model to judge or an owner's ruling: its verifier and revision prompts, the fixed opening for sentences that cite an inferred fact, showing a fact's assertion type and a goal's status to the writer, and treating a blank reply as "no answer".
+
+### Changed
+- **Signal Desktop can be read on a plain macOS install.** `[O]` The reader imported `pysqlcipher3`, a
+  source-only package that builds against a system SQLCipher, shipped as the `signal` extra; no install
+  carried it, the owner's included. `sqlcipher3` (prebuilt wheels with SQLCipher inside) is now a dependency
+  on macOS, the reader takes whichever binding is installed, and the `signal` extra installs the same
+  package elsewhere. The key is now set before `cipher_compatibility`: set first, the pragma was ignored
+  (measured: a version-3 setting "opened" a version-4 database), so the reader's fallback for an older
+  Signal database never applied.
+  `tests/sources/test_signal_reader_open.py` opens a really encrypted database where the binding is installed
+  and is skipped, not passed, where it is not.
+- **The per-source switch that runs fact packs on new records is named, and its batch waits for the owner.**
+  `[E:derivation]` Fact packs read a record when it arrives only for a source whose canonical lane lists the
+  `derivation` job, and of the bundled sources only YouTube transcripts lists it. Messages and journals never
+  did: the job was registered in August and attached to no such source. Measured on one live node on
+  10 Nov 2026, enabled packs had read 16 of September's 122 journal entries, none of October's 128 and no
+  message from either month; every fact they held came from a hand-started backfill. The switch that attaches
+  the job to a source already existed (Connectors → Enrichments in the app, `PATCH
+  /v1/sources/{source_id}/enrichments/derivation`), but the catalog showed it as "Derivation" with no
+  description. It is now "Fact packs", marked as the heaviest enrichment, and says what it does and costs:
+  one local-model call per record for each pack the record matches, and a second model checks every fact.
+  The default does not change: it stays off for messages and journals until the owner switches it on for a
+  source, because at one owner's volume (about 16 of their own records a day, 28 packs on) it is roughly 1.5
+  to 2 hours of local-model time a day on the LLM route (estimated from prefilter counts, not a measured run).
+  Separately, an ingest batch and its history catch-up now stop between records, with the record's writes
+  committed, while an owner request is pending (`core.owner_requests.pace`), as the backfill run does; before,
+  a batch ran end to end without looking up.
+
+### Fixed
+- **A reaction the owner sent in Messages is no longer read by fact packs as text the owner wrote.**
+  `[E:derivation]` Messages stores a reaction ("tapback") as a message from whoever reacted, and its text is
+  the message reacted to, in curly quotes after "Loved", "Liked", "Laughed at" and the rest. The row's sender
+  flag says the owner, so the derivation job gave it the role `authored` and every owner-only pack read the
+  other person's sentence as the owner's own. On one node (11 Nov 2026), 82 of the owner's 1,910 texts since
+  1 July were reactions; 47 reached the model for `moments.joy`, and 2 of them became 3 stored facts, one of
+  them the other person's thanks filed as the owner's gratitude. The iMessage reader already records the
+  native marker on every row it stores (`associated_message_guid` and a non-zero `associated_message_type` in
+  `metadata_json`), so nothing changes at the reader; the derivation job now reads it. An owner's reaction is
+  left out of the ingest batch, of the history walk that the catch-up, the owner's backfill and the backfill
+  plan's "waiting" count share, and of the enable-offer trial. It is dropped rather than demoted to `observed`:
+  the message reacted to is a record of its own and is read there, with its real sender. A batch row that
+  arrives without metadata (local sync and a reprocess hand on text and sender only) is judged by the stored
+  row's. A row with no marker anywhere is judged by its words: the whole text must be one of the forms Messages
+  writes in English (the six tapbacks, "Reacted … to", "Removed … from", then one quotation and nothing after
+  it), so a message that merely opens with "Loved" or "Liked" is still read. The commitments lane, which picks
+  the owner's promise-shaped messages itself, had the same gap (a reaction to "I'll send it tomorrow" is
+  promise-shaped) and applies the same rule. A contact's reaction is read as before. Limits: facts already
+  written from a reaction are not removed, and a message the owner typed that consists of nothing but
+  `Loved “…”` is treated as a reaction.
+- **`verify_claim` leaves its audit line on the exits that still had none.** `[O]` Since 1.5.39 a check that ended on its deadline, a cancel, an overloaded model or an error has written one content-free `truth verify_claim audit:` line. A request refused before any work (an unknown mode, no `caller_app_id`, a bad `deadline_s`) still wrote nothing. It now writes the same line with `outcome: error`, `phase: dispatch` and a `reason` naming the refusal, never the mode or deadline the caller sent. The line for an overloaded model says which kind it was (`compute_busy`, `compute_unavailable` or `compute_rate_limited`) and carries `retry_after_seconds` when the model host gave one. `outcome` is always one of a fixed list; a stop reason outside it is logged as `error`. No caller-visible change.
+- **A read whose control-plane connection closed while it waited is dropped, not run for nobody.** `[O]` When a
+  handler slot comes free, a queued read whose socket closed while it waited is no longer run: the control plane
+  failed it the moment the socket closed, and a reply can only go to the socket its request came on. The four
+  share doors already had this rule; it now covers a closed list of 12 reads (`INBOUND_GONE_READ_TYPES`: the
+  database explorer's tables, rows and file list, the source list, overview and install status, disk status, the
+  owner's sharing status, catalog and counts, `signal_data_health`, `truth_weekly_stats`). Writes and protocol
+  commands are still applied however late they are reached, and a read on a live connection is still answered
+  however long it waited. Measured on a 1.5.28 node on 26-27 Oct, a laptop asleep with the lid shut: macOS woke
+  it for about 45 s every 15 min, 59 of 67 connection drops came 1-28 s after a wake, and 307 of the 360 replies
+  sent to a dead socket were these reads, some 28 min after their socket died, holding slots while new requests
+  were refused busy. The list was re-checked against today's handlers: the four message types added since
+  (`truth_own_claim_label`, which writes, and the reads `pack_facts`, `message_context`,
+  `messenger_rating_candidates`) are not in it. The `control_plane_inbound_shed` log line gains a trailing
+  `gone_read=` count. No migration, no new setting.
 
 ## [1.5.49] — 2026-11-10
 

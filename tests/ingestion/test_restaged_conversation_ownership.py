@@ -127,6 +127,34 @@ def test_a_caller_that_names_no_parser_carries_no_flag(db):
     assert stored(db) == {"m-unnamed": (0, None)}
 
 
+@pytest.mark.parametrize("parser_cls", [DemoMessengerParser, None])
+def test_derivation_receives_only_vouched_for_authorship(db, parser_cls):
+    from topos.features.provenance.roles import owner_authored
+
+    batch = canonicalize(
+        db,
+        [
+            normalized("m-owner", is_from_self=True),
+            normalized("m-correspondent", is_from_self=False),
+            normalized("m-text-flag", is_from_self="true"),
+        ],
+        parser_cls=parser_cls,
+    )
+    handed_to_derivation = {
+        row["message_id"]: owner_authored(row, table=row["_table"])
+        for row in batch.canonical_records
+    }
+    assert handed_to_derivation == {
+        "m-owner": parser_cls is DemoMessengerParser,
+        "m-correspondent": False,
+        "m-text-flag": False,
+    }
+    assert handed_to_derivation == {
+        message_id: bool(flag)
+        for message_id, (flag, _) in stored(db).items()
+    }
+
+
 @pytest.mark.parametrize("delivery", [DELIVERY_CLIENT_PUSH, DELIVERY_OWNER_UI, "stub"])
 def test_a_source_the_node_did_not_read_or_the_owner_upload_carries_no_flag(db, delivery):
     if delivery == "stub":

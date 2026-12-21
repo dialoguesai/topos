@@ -35,8 +35,10 @@ SHIPPED_OWNER_CLAIMS_ONLY = lane.OWNER_CLAIMS_ONLY  # read before any fixture ch
 @pytest.fixture(autouse=True)
 def every_speaker(monkeypatch):
     """Most tests here describe the lane's machinery with contacts' rows as fixtures, so they run with the step 1
-    owner-only rule off; the tests under "Calibrate step 1" turn it back on."""
+    owner-only rule off; the tests under "Calibrate step 1" turn it back on. The lane's rest after a machine failure
+    is in memory: each test starts without one."""
     monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", False)
+    monkeypatch.setattr(lane, "_machine_wait_until", float("-inf"))
 
 
 def turn_on(conn, **over):
@@ -119,14 +121,15 @@ def test_a_damaged_stored_value_never_switches_the_lane_on_or_widens_it():
 
 
 # --- lazy tables ------------------------------------------------------------------------------------------------------
-def test_tables_are_created_on_first_write_without_a_migration(node):
+def test_tables_are_created_on_first_write_without_changing_migration_ledger(node):
+    migrations_before = node.conn.execute("SELECT * FROM wiki_schema_migrations ORDER BY migration_id").fetchall()
     assert not store.tables_present(node.conn)
     record = {"table": "journal_entries", "record_id": "j1", "source": "journal", "owner": True}
     row = lane.check_row(record, supported(), model="local:test")
     assert store.record_check(node.conn, row)
     assert store.tables_present(node.conn)
     assert store.record_check(node.conn, row) is None  # one check per record
-    assert not node.conn.execute("SELECT 1 FROM wiki_schema_migrations WHERE migration_id LIKE '%truth%'").fetchone()
+    assert node.conn.execute("SELECT * FROM wiki_schema_migrations ORDER BY migration_id").fetchall() == migrations_before
 
 
 # --- the hook ---------------------------------------------------------------------------------------------------------
@@ -141,6 +144,9 @@ IMESSAGE = SimpleNamespace(source_id="imessage", canonical_group_id="conversatio
     (SimpleNamespace(source_id="youtube_transcripts", canonical_group_id="transcripts"), "transcripts"),
     (SimpleNamespace(source_id="chatgpt_file_ingestion", canonical_group_id="ai_chat"), None),
     (SimpleNamespace(source_id="demo_messenger_file", canonical_group_id="conversations"), None),
+    # A connector-declared transcript source: an app's recordings, sent in VoxTerm's shape.
+    (SimpleNamespace(source_id="app_transcripts", canonical_group_id="conversations",
+                     parser_id="voxterm.transcript.v1"), "transcripts"),
 ])
 def test_which_batches_the_lane_watches(definition, expected):
     assert lane.truth_source_for_definition(definition) == expected
@@ -303,8 +309,8 @@ def test_a_check_builds_the_claim_request_the_design_names(node, monkeypatch):
     assert [t["text"] for t in request.context] == [f"Earlier line {i} about the shed project plans." for i in range(2, 8)]
     assert [t["speaker"] for t in request.context] == ["owner", "Robin Example"] * 3
     assert request.speaker == "Robin Example" and request.about_others is True
-    assert request.effort == "low" and request.deadline_s == 30.0
-    assert request.read_timeout_s == 20.0 and request.source_kind == "message"
+    assert request.effort == "low" and request.deadline_s == lane.LOCAL_DEADLINE_S
+    assert request.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S and request.source_kind == "message"
     said = datetime.fromisoformat(request.said_at)
     assert said.utcoffset() is not None and abs((datetime.now(timezone.utc) - said) - timedelta(hours=1)) < timedelta(minutes=2)
 
@@ -339,7 +345,7 @@ def test_the_stored_row_has_the_designs_columns_and_cited_refs_without_text(node
                         "category", "claim_text", "verdict", "reason", "cited_refs_json", "effort", "model",
                         "latency_ms", "created_at", "attempts", "read_timeout_s", "checked_at", "engine_version",
                         "engine_sha16", "contradicted", "reading_json", "polarity", "claim_key", "said_at",
-                        "group_override", "owner_labels_shown", "due_at"}
+                        "group_override", "owner_labels_shown", "due_at", "trusted"}
     assert row["reading_json"] is None and row["polarity"] is None and row["claim_key"] is None  # the stub gave no reading
     assert row["said_at"] and datetime.fromisoformat(row["said_at"]).utcoffset() is not None and row["group_override"] is None
     assert row["attempts"] == 1 and row["read_timeout_s"] == lane.LOCAL_READ_TIMEOUT_S and row["checked_at"] == row["created_at"]
@@ -536,7 +542,7 @@ def test_warm_local_loads_a_cold_model_before_the_check_outside_its_caps(node, m
     # One load, before the first check, with the lane's own load cap (not the row's deadline or reader cap).
     assert chat.loads == [lane.WARM_TIMEOUT_S] and out["warmed"] == 1 and out["warm_failed"] == 0
     assert out["checked"] == 2 and len(recorder.requests) == 2 and chat.ps_calls == 2
-    assert all(r.deadline_s == lane.DEADLINE_S and r.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S for r in recorder.requests)
+    assert all(r.deadline_s == lane.LOCAL_DEADLINE_S and r.read_timeout_s == lane.LOCAL_READ_TIMEOUT_S for r in recorder.requests)
     assert [row["attempts"] for row in checks(node.conn)] == [1, 1]
 
 
@@ -670,16 +676,74 @@ def test_a_local_chat_out_of_time_in_the_nodes_hold_is_unavailable_and_sends_not
         chat.warm(0.6)
     assert sent == []
 
-def test_a_deadline_is_stored_as_unable(node, monkeypatch):
+@pytest.mark.parametrize("reason", ["deadline", "model_unavailable:load_timeout", "model_unavailable:stalled",
+                                    "model_unavailable:TimeoutError", "model_unavailable:http_500",
+                                    "model_unavailable:deadline", "operational:OperationalError"])
+def test_a_check_the_machine_could_not_finish_is_deferred_not_stored(node, monkeypatch, reason):
+    """Owner, 7 Dec 2026: "a timeout never loses work". The row is not stored and spends no attempt, the rest of the
+    batch waits, the lane rests before queuing more, and the record is owed again once its wait is over."""
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    add_journal(node.conn, "j2", "I bought new hinges for the shed doors today.", at=ago(hours=3))
     node.conn.commit()
     turn_on(node.conn)
-    late = {"verdict": "unable", "reason": "deadline", "claim": {"text": "The owner built a shed."}, "evidence": [],
+    late = {"verdict": "unable", "reason": reason, "claim": {"text": "The owner built a shed."}, "evidence": [],
             "timings_ms": {"total": 31000.0}}
-    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": late}))
-    run_job({"records": [["journal_entries", "j1"]]})
-    [row] = checks(node.conn)
-    assert row["verdict"] == "unable" and row["reason"] == "deadline"
+    recorder = Recorder({"I finished building the garden shed this morning.": late})
+    monkeypatch.setattr(lane, "_verify", recorder)
+    out = run_job({"records": [["journal_entries", "j1"], ["journal_entries", "j2"]]})
+    assert out["checked"] == 0 and out["deferred"] == 2 and out["machine_deferred"] == 1 and len(recorder.requests) == 1
+    assert checks(node.conn) == []
+    [held] = node.conn.execute("SELECT record_id, deferrals, cause FROM truth_deferred").fetchall()
+    assert tuple(held) == ("j1", 1, reason)
+    assert lane.machine_waiting() and lane.enqueue_truth_checks(node.conn) is None
+    monkeypatch.setattr(lane, "_machine_wait_until", float("-inf"))
+    # j1 waits out its deferral; j2 was never tried and is owed at once.
+    assert lane.owed(node.conn, ["journal"], 10) == [["journal_entries", "j2"]]
+    later = datetime.now(timezone.utc) + timedelta(seconds=store.DEFER_BASE_S + 5)
+    assert lane.owed(node.conn, ["journal"], 10, now=later) == [["journal_entries", "j1"], ["journal_entries", "j2"]]
+
+
+def test_a_deferred_record_stays_owed_past_the_window_and_leaves_once_stored(node, monkeypatch):
+    add_journal(node.conn, "j-old", "I finished building the garden shed this morning.", at=ago(days=30))
+    node.conn.commit()
+    turn_on(node.conn)
+    assert lane.owed(node.conn, ["journal"], 10) == []  # outside the 7-day window
+    store.defer(node.conn, "journal_entries", "j-old", "model_unavailable:stalled",
+                now=datetime.now(timezone.utc) - timedelta(hours=1))
+    assert lane.owed(node.conn, ["journal"], 10) == [["journal_entries", "j-old"]]
+    monkeypatch.setattr(lane, "_verify", Recorder())
+    assert run_job({"records": [["journal_entries", "j-old"]]})["checked"] == 1
+    assert [c["verdict"] for c in checks(node.conn)] == ["supported"]
+    assert node.conn.execute("SELECT COUNT(*) FROM truth_deferred").fetchone()[0] == 0
+
+
+def test_each_deferral_doubles_the_wait_up_to_the_cap(node):
+    now = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    waits = []
+    for _ in range(8):
+        retry = datetime.fromisoformat(store.defer(node.conn, "journal_entries", "j1", "deadline", now=now))
+        waits.append((retry - now).total_seconds())
+    assert waits[:3] == [store.DEFER_BASE_S, 2 * store.DEFER_BASE_S, 4 * store.DEFER_BASE_S]
+    assert waits[-1] == store.DEFER_MAX_S
+
+
+def test_a_deferral_of_a_removed_record_is_forgotten(node):
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    node.conn.commit()
+    store.defer(node.conn, "journal_entries", "j1", "deadline")
+    store.defer(node.conn, "journal_entries", "j-gone", "deadline")
+    store.forget_records(node.conn)
+    assert [r[0] for r in node.conn.execute("SELECT record_id FROM truth_deferred")] == ["j1"]
+
+
+@pytest.mark.parametrize("reason, machine", [
+    ("deadline", True), ("model_unavailable:stalled", True), ("model_unavailable:load_timeout", True),
+    ("model_unavailable:URLError", True), ("model_unavailable:http_503", True), ("operational:TimeoutError", True),
+    ("model_unavailable:unparseable", False), ("model_unavailable:http_404", False), ("model_unavailable:bad_reply", False),
+    ("model_unavailable:insufficient_credits", False), ("operational:KeyError", False), ("not_checkable:fragment", False),
+    (None, False)])
+def test_which_failures_are_the_machines(reason, machine):
+    assert store.machine_caused(reason) is machine
 
 
 def test_the_real_verify_call_uses_the_owner_engine_with_a_deadline(monkeypatch):
@@ -713,7 +777,7 @@ class ReaderChat:
         return {"category": "meta", "claims": [], "not_checkable_because": ""}
 
 
-@pytest.mark.parametrize("model, expected", [("local", 20.0), ("hosted", 8.0)])
+@pytest.mark.parametrize("model, expected", [("local", lane.LOCAL_READ_TIMEOUT_S), ("hosted", 8.0)])
 def test_the_lanes_read_timeout_follows_its_model_setting(node, monkeypatch, model, expected):
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
     node.conn.commit()
@@ -723,13 +787,13 @@ def test_the_lanes_read_timeout_follows_its_model_setting(node, monkeypatch, mod
     monkeypatch.setattr(lane, "_chat_for", lambda m: SimpleNamespace(name=m, model="test"))
     run_job({"records": [["journal_entries", "j1"]]})
     [request] = recorder.requests
-    assert request.read_timeout_s == expected and request.deadline_s == lane.DEADLINE_S
+    assert request.read_timeout_s == expected and request.deadline_s == max(lane.DEADLINE_S, expected)
     assert lane.read_timeout_for(model) == expected
 
 
 def test_the_lanes_read_timeout_and_source_kind_reach_the_reader(node, monkeypatch):
-    """Through the real verify_owner_claim: the reader call gets the lane's 20 s (not the engine's 8 s) and the
-    prompt for a chat message."""
+    """Through the real verify_owner_claim: the reader call gets the lane's local ceiling (not the engine's 8 s) and
+    the prompt for a chat message."""
     from topos.query import verify_v2
 
     add_message(node.conn, "m1", "Robin says the shed roof was finished on Sunday.")
@@ -740,11 +804,11 @@ def test_the_lanes_read_timeout_and_source_kind_reach_the_reader(node, monkeypat
     out = run_job({"records": [["conversation_messages", "m1"]]})
     assert out["checked"] == 1
     [read] = chat.reads
-    assert 19.0 < read["timeout"] <= 20.0
+    assert lane.LOCAL_READ_TIMEOUT_S - 1.0 < read["timeout"] <= lane.LOCAL_READ_TIMEOUT_S
     assert read["system"] == verify_v2.read_system(True, "message") and read["system"] != verify_v2.READ_SYSTEM_WITH_OTHERS
     [row] = checks(node.conn)
     assert row["verdict"] == "not_checkable" and row["reason"] == "not_checkable:about_the_call_itself"
-    assert row["read_timeout_s"] == 20.0
+    assert row["read_timeout_s"] == lane.LOCAL_READ_TIMEOUT_S
 
 
 def test_each_source_tells_the_reader_its_kind(node, monkeypatch):
@@ -763,6 +827,89 @@ def test_each_source_tells_the_reader_its_kind(node, monkeypatch):
     kinds = {r.statement.split()[1]: r.source_kind for r in recorder.requests}
     assert kinds == {"painted": "message", "bought": "message", "told": "transcript", "said": "transcript",
                      "finished": "journal"}
+
+
+def _install(conn, source_id, *, parser_id="voxterm.transcript.v1", active=1):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS source_runtime_installs (install_id TEXT PRIMARY KEY, scope_key TEXT, source_id TEXT,"
+        " version_id TEXT, status TEXT, is_active INTEGER, source_definition_json TEXT, source_version_row_json TEXT,"
+        " failure_reason TEXT, created_at TEXT, updated_at TEXT)")
+    conn.execute(
+        "INSERT INTO source_runtime_installs (install_id, scope_key, source_id, version_id, status, is_active,"
+        " source_definition_json, source_version_row_json, failure_reason, created_at, updated_at)"
+        " VALUES (?, '{}', ?, 'v1', 'active', ?, ?, '{}', NULL, '2026-12-04', '2026-12-04')",
+        (f"install-{source_id}", source_id, active, json.dumps({"source_id": source_id, "parser_id": parser_id})))
+
+
+def test_an_installed_transcript_sources_owner_lines_are_checked_as_transcripts(node, monkeypatch):
+    """protects: an app's transcript (a connector-declared source on VoxTerm's parser) reaches the lane like
+    VoxTerm's own; before, only the literal ``voxterm_transcripts`` did, and the owner's recorded words were never
+    checked. Someone else's line in it, an inactive install and another parser's source stay out."""
+    monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", SHIPPED_OWNER_CLAIMS_ONLY)
+    _install(node.conn, "app_transcripts")
+    _install(node.conn, "old_transcripts", active=0)
+    _install(node.conn, "app_notes", parser_id="messenger.v1")
+    add_message(node.conn, "t-mine", "I told everyone the shed would be done by Friday.", source_id="app_transcripts",
+                from_self=True, conversation_id="rec-1")
+    add_message(node.conn, "t-theirs", "Robin said the shed roof was finished on Sunday.", source_id="app_transcripts",
+                conversation_id="rec-1")
+    add_message(node.conn, "t-old", "I sold the old shed last spring.", source_id="old_transcripts", from_self=True)
+    add_message(node.conn, "t-notes", "I painted the shed doors blue.", source_id="app_notes", from_self=True)
+    node.conn.commit()
+
+    assert lane.owed(node.conn, ["transcripts"], 10) == [["conversation_messages", "t-mine"]]
+    assert lane.owed(node.conn, ["imessage", "signal", "journal"], 10) == []
+    assert store.truth_source("conversation_messages", {"source_id": "app_transcripts"}, node.conn) == "transcripts"
+    assert store.truth_source("conversation_messages", {"source_id": "app_transcripts"}) is None  # no connection
+
+    turn_on(node.conn)
+    recorder = Recorder()
+    monkeypatch.setattr(lane, "_verify", recorder)
+    run_job({"records": [["conversation_messages", "t-mine"]]})
+    [request] = recorder.requests
+    assert (request.source_kind, request.speaker_is_owner) == ("transcript", True)
+
+
+def test_earshot_takes_the_oldest_turns_across_batches(node, monkeypatch):
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    for index in (3, 1, 2):
+        add_message(node.conn, f"recording:{index}", f"I finished section {index} of the garden shed.",
+                    at=ago(hours=4 - index), source_id=source, from_self=True, conversation_id="recording")
+    node.conn.commit()
+    turn_on(node.conn, sources=["transcripts"])
+    recorder = Recorder()
+    monkeypatch.setattr(lane, "_verify", recorder)
+
+    first_batch = lane.owed(node.conn, ["transcripts"], 2)
+    assert first_batch == [["conversation_messages", "recording:1"], ["conversation_messages", "recording:2"]]
+    run_job({"records": first_batch})
+    assert lane.owed(node.conn, ["transcripts"], 2) == [["conversation_messages", "recording:3"]]
+    assert [request.statement for request in recorder.requests] == [
+        "I finished section 1 of the garden shed.",
+        "I finished section 2 of the garden shed.",
+    ]
+
+
+def test_earshot_turns_wait_for_a_deferred_earlier_turn_in_the_same_recording(node):
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    add_message(node.conn, "a:1", "I framed the garden shed.", at=ago(hours=3),
+                source_id=source, from_self=True, conversation_id="recording-a")
+    add_message(node.conn, "a:2", "I painted the garden shed.", at=ago(hours=2),
+                source_id=source, from_self=True, conversation_id="recording-a")
+    add_message(node.conn, "b:1", "I bought hinges for the garden shed.", at=ago(hours=1),
+                source_id=source, from_self=True, conversation_id="recording-b")
+    node.conn.commit()
+    now = datetime.now(timezone.utc)
+    retry_at = datetime.fromisoformat(store.defer(node.conn, "conversation_messages", "a:1", "deadline", now=now))
+
+    assert lane.owed(node.conn, ["transcripts"], 10, now=now) == [["conversation_messages", "b:1"]]
+    assert lane.owed(node.conn, ["transcripts"], 10, now=retry_at) == [
+        ["conversation_messages", "a:1"],
+        ["conversation_messages", "a:2"],
+        ["conversation_messages", "b:1"],
+    ]
 
 
 # --- re-checks of unable rows -----------------------------------------------------------------------------------------
@@ -789,7 +936,7 @@ def test_a_row_carries_the_answers_engine_version_when_it_names_one(node, monkey
 
 
 #: What the lane's checks on the local model run with (the label the lane records: the environment may name the model).
-LOCAL = ("local:" + __import__("topos.query.verify_v2_models", fromlist=["x"]).LocalChat().model, "low", 20.0)
+LOCAL = ("local:" + __import__("topos.query.verify_v2_models", fromlist=["x"]).LocalChat().model, "low", lane.LOCAL_READ_TIMEOUT_S)
 
 #: The table as 1.5.19 created it, before attempts / read_timeout_s / checked_at.
 DDL_1519 = """CREATE TABLE truth_checks (check_id TEXT PRIMARY KEY, record_table TEXT NOT NULL, record_id TEXT NOT NULL,
@@ -799,11 +946,11 @@ DDL_1519 = """CREATE TABLE truth_checks (check_id TEXT PRIMARY KEY, record_table
     cited_refs_json TEXT NOT NULL DEFAULT '[]', effort TEXT, model TEXT, latency_ms REAL, created_at TEXT NOT NULL)"""
 
 
-def _unable(conn, record_id="j1", *, model=LOCAL[0], effort="low", read_timeout=20.0, attempts=1, checked_at=None,
-            table="journal_entries", source="journal"):
+def _unable(conn, record_id="j1", *, model=LOCAL[0], effort="low", read_timeout=LOCAL[2], attempts=1, checked_at=None,
+            table="journal_entries", source="journal", reason="model_unavailable:unparseable"):
     """Store an unable row as a check that ran with the given model, effort and reader timeout."""
     store.record_check(conn, lane.check_row({"table": table, "record_id": record_id, "source": source, "owner": True},
-                                            {"verdict": "unable", "reason": "model_unavailable:TimeoutError",
+                                            {"verdict": "unable", "reason": reason,
                                              "category": "did", "claim": None, "timings_ms": {"total": 8500.0}},
                                             model=model, read_timeout_s=read_timeout))
     conn.execute("UPDATE truth_checks SET effort=?, attempts=?, checked_at=COALESCE(?, checked_at) WHERE record_id=?",
@@ -825,6 +972,10 @@ def _hours_ago(hours):
     ({"checked_at": _hours_ago(1)}, None),           # same model, effort and timeout, inside the cooldown
     ({"attempts": 3, "model": "local:some-other-model"}, None),  # the cap holds whatever changed
     ({"attempts": 3, "checked_at": _hours_ago(48)}, None),
+    # A machine-caused row (stored by a build before deferral) is checked again whatever its count.
+    ({"attempts": 3, "reason": "model_unavailable:TimeoutError", "read_timeout": 20.0}, "read_timeout"),
+    ({"attempts": 5, "reason": "deadline", "checked_at": _hours_ago(7)}, "cooldown"),
+    ({"attempts": 3, "reason": "deadline", "checked_at": _hours_ago(1)}, None),
 ])
 def test_an_unable_row_is_due_again_on_each_trigger_and_never_past_the_cap(node, over, trigger):
     add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
@@ -873,9 +1024,9 @@ def test_a_recheck_replaces_the_result_in_place_and_counts_the_attempt(node, mon
     assert after["check_id"] == before["check_id"] and after["week"] == before["week"]
     assert after["created_at"] == before["created_at"] and after["checked_at"] > before["checked_at"]
     assert after["verdict"] == "supported" and after["claim_text"] == "The owner finished the garden shed."
-    assert after["attempts"] == 2 and after["read_timeout_s"] == 20.0 and after["model"] == LOCAL[0]
+    assert after["attempts"] == 2 and after["read_timeout_s"] == LOCAL[2] and after["model"] == LOCAL[0]
     assert (after["engine_version"], after["engine_sha16"]) == ENGINE
-    assert recorder.requests[0].read_timeout_s == 20.0
+    assert recorder.requests[0].read_timeout_s == LOCAL[2]
     assert node.conn.execute("SELECT COUNT(*) FROM truth_checks").fetchone()[0] == 1  # still one row per record
 
 
@@ -884,8 +1035,9 @@ def test_a_row_still_unable_after_its_third_check_is_left_alone(node, monkeypatc
     node.conn.commit()
     _unable(node.conn, attempts=2, checked_at=_hours_ago(7))
     turn_on(node.conn)
-    late = {"verdict": "unable", "reason": "deadline", "claim": None, "evidence": [], "timings_ms": {"total": 31000.0}}
-    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": late}))
+    garbled = {"verdict": "unable", "reason": "model_unavailable:unparseable", "claim": None, "evidence": [],
+               "timings_ms": {"total": 31000.0}}
+    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": garbled}))
     assert run_job({"records": [["journal_entries", "j1"]]})["rechecked"] == 1
     [row] = checks(node.conn)
     assert row["verdict"] == "unable" and row["attempts"] == store.MAX_ATTEMPTS == 3
@@ -949,8 +1101,9 @@ def test_a_table_the_1519_lane_created_gains_the_columns_and_its_timed_out_rows_
     job_id = lane.enqueue_truth_checks(node.conn)
     assert job_id
     columns = [r[1] for r in node.conn.execute("PRAGMA table_info(truth_checks)").fetchall()]
-    assert columns[-13:] == ["attempts", "read_timeout_s", "checked_at", "engine_version", "engine_sha16", "contradicted",
-                             "reading_json", "polarity", "claim_key", "said_at", "group_override", "owner_labels_shown", "due_at"]
+    assert columns[-14:] == ["attempts", "read_timeout_s", "checked_at", "engine_version", "engine_sha16", "contradicted",
+                             "reading_json", "polarity", "claim_key", "said_at", "group_override", "owner_labels_shown", "due_at",
+                             "trusted"]
     [row] = checks(node.conn)
     assert row["attempts"] == 1 and row["read_timeout_s"] is None and row["checked_at"] is None
     assert row["engine_version"] is None and row["engine_sha16"] is None  # 1.5.19's rows: unstamped
@@ -967,12 +1120,12 @@ def test_a_recheck_that_lost_a_race_stores_nothing(node):
     node.conn.commit()
     _unable(node.conn, attempts=2)
     row = lane.check_row({"table": "journal_entries", "record_id": "j1", "source": "journal", "owner": True}, supported(),
-                         model=LOCAL[0], read_timeout_s=20.0)
+                         model=LOCAL[0], read_timeout_s=LOCAL[2])
     assert store.recheck(node.conn, row, 2) is None  # the row has two checks already: attempt 2 was someone else's
     assert store.recheck(node.conn, row, 3)
     assert store.recheck(node.conn, row, 3) is None  # no longer unable
     with pytest.raises(store.TruthRequestError):
-        store.recheck(node.conn, row, 4)
+        store.recheck(node.conn, row, 1)
 
 
 # --- Calibrate step 1: the owner's own claims only --------------------------------------------------------------------
@@ -1088,8 +1241,8 @@ def test_a_full_lane_run_with_no_owner_answer_writes_no_label_dismissal_skip_or_
     node.conn.commit()
     turn_on(node.conn)
     objects_before = node.conn.execute("SELECT * FROM signal_objects ORDER BY object_id").fetchall()
-    late = {"verdict": "unable", "reason": "deadline", "claim": {"text": "The owner painted the shed doors."}, "evidence": [],
-            "timings_ms": {"total": 31000.0}}
+    late = {"verdict": "unable", "reason": "model_unavailable:unparseable", "claim": {"text": "The owner painted the shed doors."},
+            "evidence": [], "timings_ms": {"total": 31000.0}}
     monkeypatch.setattr(lane, "_verify", Recorder({"I painted both shed doors a deep blue today.": late}))
     assert run_job({"records": [["journal_entries", "j1"], ["journal_entries", "j2"]]})["checked"] == 2
     first = {c["record_id"]: (c["verdict"], c["cited_refs_json"]) for c in checks(node.conn)}
@@ -1263,3 +1416,157 @@ def test_plans_the_owner_answered_or_that_came_to_nothing_are_counted_so(node):
     assert sorted(cards.values()) == ["answered", "kept", "nothing_by_due"]
     [entry] = store.weekly_stats(node.conn, 1)["weeks"]
     assert entry["plans"] == {"waiting": 0, "kept": 1, "nothing_by_due": 1, "answered": 1} and entry["labelled"] == 1
+
+
+# --- TRUST_FIRST: a first claim is taken as true; a contradiction is reported ---------------------------------------------
+def _answer(verdict, *, claim="The owner finished the garden shed."):
+    reading = {"category": "did", "claims": [{"type": "did_or_made", "subject": "owner", "reported_speech": False,
+                                              "claim": claim, "names": ["shed"], "date_from": "", "date_to": "",
+                                              "as_written": "", "polarity": "affirms"}]}
+    return {**supported(claim=claim), "verdict": verdict, "reason": None, "reading": reading,
+            "evidence": [] if verdict == "no_evidence" else supported(claim=claim)["evidence"]}
+
+
+def test_the_owners_first_claim_is_taken_as_true_and_a_contradiction_is_not(node, monkeypatch):
+    """protects: "assume trust first, then report when things contradict" (owner, 4 Dec 2026). The owner's claim
+    nothing backs is stored ``trusted``; someone else's is not; a contradicted claim is reported, never trusted."""
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    add_message(node.conn, "m-theirs", "Robin finished the shed roof on Sunday.")
+    add_journal(node.conn, "j2", "I never finished the garden shed.")
+    node.conn.commit()
+    turn_on(node.conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({
+        "I finished building the garden shed this morning.": _answer("no_evidence"),
+        "Robin finished the shed roof on Sunday.": _answer("no_evidence", claim="Robin finished the shed roof."),
+        "I never finished the garden shed.": _answer("contradicted"),
+    }))
+    run_job({"records": [["journal_entries", "j1"], ["conversation_messages", "m-theirs"], ["journal_entries", "j2"]]})
+    rows = {row["record_id"]: row for row in checks(node.conn)}
+    assert (rows["j1"]["verdict"], rows["j1"]["trusted"]) == ("no_evidence", 1)
+    assert rows["m-theirs"]["trusted"] is None
+    assert (rows["j2"]["verdict"], rows["j2"]["contradicted"], rows["j2"]["trusted"]) == ("no_evidence", 1, None)
+
+
+def test_the_trusted_claim_is_offered_as_evidence_for_the_next_one(node, monkeypatch):
+    from topos.query import verify_v2 as v2
+
+    add_journal(node.conn, "j1", "I finished building the garden shed this morning.")
+    node.conn.commit()
+    turn_on(node.conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({"I finished building the garden shed this morning.": _answer("no_evidence")}))
+    run_job({"records": [["journal_entries", "j1"]]})
+    [(check_id, text, *_)] = v2.owner_claims(node.conn)
+    assert text == "The owner finished the garden shed."
+    later = v2.Claim(kind="did_or_made", subject="owner", reported_speech=False, text="The owner finished the garden shed.",
+                     names=["shed"], date_from="", date_to="")
+    [evidence] = v2.owner_claim_evidence(v2.owner_claims(node.conn), later, datetime.now(timezone.utc) + timedelta(days=1),
+                                         source_ref="journal_entries:j2")
+    assert evidence["record_id"] == check_id and evidence["role"] == "authored"
+
+    [card] = store.claim_cards(node.conn)["cards"]
+    assert (card["check_id"], card["trusted"], card["label"]) == (check_id, True, None)
+    store.label_claim(node.conn, check_id, "false")
+    assert store.claim_cards(node.conn)["cards"] == []
+    assert v2.owner_claims(node.conn) == []
+
+
+def test_earshot_first_claim_and_later_contradiction_feed_self_coherence(node, monkeypatch):
+    from topos.dashboard.measurements import daily_measurements
+
+    monkeypatch.setattr(lane, "OWNER_CLAIMS_ONLY", SHIPPED_OWNER_CLAIMS_ONLY)
+    source = "earshot_transcripts"
+    _install(node.conn, source)
+    first = "I have finished the garden shed."
+    later = "I have not finished the garden shed."
+    first_answer = _answer("no_evidence", claim=first)
+    later_answer = _answer("contradicted", claim=later)
+    period = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+    for answer in (first_answer, later_answer):
+        answer["reading"]["claims"][0].update(date_from=period, date_to=period)
+    monkeypatch.setattr(lane, "_verify", Recorder({first: first_answer, later: later_answer}))
+
+    def point():
+        now = datetime.now(timezone.utc)
+        today = now.date()
+        tomorrow = today + timedelta(days=1)
+        return daily_measurements(
+            node.conn, today.isoformat(), tomorrow.isoformat(), now=now, time_zone="UTC"
+        )["self_coherence"]["buckets"][0]
+
+    add_message(node.conn, "earshot:0", first, at=ago(hours=2), source_id=source, from_self=True)
+    add_message(node.conn, "earshot:1", later, at=ago(minutes=30), source_id=source)
+    node.conn.commit()
+    turn_on(node.conn, sources=["transcripts"])
+    owed = lane.owed(node.conn, ["transcripts"], 10)
+    assert owed == [["conversation_messages", "earshot:0"]]
+    run_job({"records": owed})
+    [retained] = checks(node.conn)
+    assert (retained["verdict"], retained["trusted"]) == ("no_evidence", 1)
+    single = point()
+    assert (single["eligible_claims"], single["score"], single["status"]) == (1, None, "insufficient")
+
+    add_message(node.conn, "earshot:2", later, at=ago(hours=1), source_id=source, from_self=True)
+    node.conn.commit()
+    run_job({"records": lane.owed(node.conn, ["transcripts"], 10)})
+    _, compared = checks(node.conn)
+    assert (compared["record_id"], compared["contradicted"], compared["trusted"]) == ("earshot:2", 1, None)
+    result = point()
+    assert (result["eligible_claims"], result["compared_claims"], result["tension_groups"], result["score"]) == (2, 2, 1, 0.0)
+
+
+def test_repair_preserves_decisions_and_excludes_delivery_probes(node, monkeypatch):
+    from topos.query import verify_v2 as v2
+
+    conn = node.conn
+    probe = "Synthetic guarded-writer canary TOPOS-P0-20260405-1102"
+    assert v2.gate(probe) == "synthetic_delivery"
+    assert not v2.gate("I wrote about synthetic canary tests today.")
+    texts = ["I finished painting the dining room.", "I finished painting the garage.", "I painted my room.",
+             "I painted my old shed.", probe, "I wrote a short essay."]
+    for i, text in enumerate(texts):
+        add_journal(conn, f"j{i}", text)
+    conn.commit()
+    turn_on(conn)
+    monkeypatch.setattr(lane, "_verify", Recorder({text: _answer("no_evidence", claim=text) for text in texts}))
+    run_job({"records": [["journal_entries", f"j{i}"] for i in range(len(texts))]})
+    rows = {row["record_id"]: row for row in checks(conn)}
+    assert rows["j4"]["verdict"] == "not_checkable"
+    conn.execute("UPDATE truth_checks SET trusted=NULL, reading_json=NULL, claim_key=NULL")
+    conn.execute("UPDATE truth_checks SET verdict='no_evidence', trusted=1 WHERE record_id='j4'")
+    conn.execute("UPDATE truth_checks SET contradicted=1 WHERE record_id='j3'")
+    conn.execute("UPDATE truth_checks SET due_at='2027-01-01' WHERE record_id='j5'")
+    conn.commit()
+    store.label_claim(conn, rows["j1"]["check_id"], "false")
+    store.dismiss_claim(conn, rows["j2"]["check_id"], "private")
+    assert store.repair_trust(conn) == {"trust": 1, "synthetic_delivery": 1}
+    assert store.repair_trust(conn) == {"trust": 0, "synthetic_delivery": 0}
+    assert [r["record_id"] for r in checks(conn) if r["trusted"]] == ["j0"]
+    assert rows["j4"]["check_id"] not in [c["check_id"] for c in store.claim_cards(conn)["cards"]]
+    assert store.load_record(conn, "journal_entries", "j4")["text"] == probe
+    assert store._cited_text(conn, "truth_checks", rows["j0"]["check_id"])["text"] == texts[0]
+    assert store._cited_text(conn, "derived", "j0")["text"] == texts[0]
+    conn.execute("DELETE FROM journal_entries WHERE entry_id='j0'")
+    assert store._cited_text(conn, "truth_checks", rows["j0"]["check_id"]) is None
+
+
+def test_legacy_unkeyed_owner_claim_is_trusted_unless_waiting_or_unable():
+    record = {"owner": True, "table": "journal_entries", "record_id": "entry", "source": "journal"}
+    answer = {"claim": {"text": "I made a table."}, "verdict": "no_evidence"}
+    assert lane.check_row(record, answer, model=None)["trusted"]
+    for change in ({"claim": {}}, {"verdict": "unable"}, {"reason": "waiting_until:tomorrow"},
+                   {"claim": {"text": "I will make a table.", "kind": "intention"}}):
+        assert not lane.check_row(record, {**answer, **change}, model=None)["trusted"]
+
+
+def test_derived_preview_requires_a_unique_live_source():
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE signal_objects(object_id TEXT, object_type TEXT, payload_json TEXT)")
+    db.execute("INSERT INTO signal_objects VALUES ('x','fact',?)",
+               (json.dumps({"object_value": json.dumps({"activity": "Read one chapter."})}),))
+    assert store._cited_text(db, "derived", "x")["text"] == "Read one chapter."
+    db.execute("CREATE TABLE entities(entity_id TEXT, canonical_name TEXT)")
+    db.execute("INSERT INTO entities VALUES ('x', 'Unrelated record')")
+    assert not store._cited_text(db, "derived", "x")["text"]
+    db.close()

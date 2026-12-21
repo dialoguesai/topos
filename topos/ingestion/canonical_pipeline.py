@@ -41,9 +41,13 @@ def _bump_generation_after_canonicalize(db_conn, source_id: str, result: "Canoni
 
 
 def _prepare_signal_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    from ..disclosure.coordinates import COORDINATE_COLUMNS
     from ..enrichment.jobs.canonical.brief_fallback import prepare_signal_record
 
-    return prepare_signal_record(record)
+    # A journal entry's position stays on its row (DISCLOSURE_RULES DR-77): the record handed to signal derivation
+    # and enrichment (embeddings, entities, extraction, timeline) never carries it, so no derived layer can hold a
+    # copy that would outlive the entry or reach a grantee.
+    return prepare_signal_record({k: v for k, v in record.items() if k not in COORDINATE_COLUMNS})
 
 
 _STALE_SEGMENT_DERIVED_TABLES = (
@@ -176,22 +180,27 @@ class CanonicalizeResult:
     withheld_incognito: int = 0
 
 
-def parser_vouches_for_self_flag(source_def: Any, parser_cls: Any) -> bool:
+def parser_vouches_for_self_flag(source_def: Any, parser_cls: Any, writer_class: Optional[str] = None) -> bool:
     """Whether ``parser_cls``'s ``is_from_self`` may reach conversation staging.
 
-    Only an engine-shipped parser, for a source the owner uploads or the node
-    syncs itself. A runtime parser's extract map can emit the key straight from
-    raw JSON, and an app-pushed source's raw payload is the app's say-so. An
-    unknown delivery (stub definitions) carries nothing.
+    Only an engine-shipped parser, and only when someone the node trusts stands
+    behind the flag: a source the owner uploads or the node syncs itself, or an
+    app-pushed source written through an owner door (``writer_class`` is an owner
+    class: the owner's own surface, or a capture app the control plane stamped
+    as the owner's under rule C). A runtime parser's extract map can emit the key
+    straight from raw JSON, and any other app-pushed payload is the app's
+    say-so. An unknown delivery (stub definitions) carries nothing, and neither
+    does a missing writer class: no door, no one vouching.
     """
+    from ..features.provenance.writer_class import OWNER_WRITER_CLASSES
     from ..sources.definitions import DELIVERY_LOCAL_SYNC, DELIVERY_OWNER_UPLOAD
     from .parsers import BUNDLED_PARSER_CLASSES
 
-    return (
-        isinstance(parser_cls, type)
-        and parser_cls in BUNDLED_PARSER_CLASSES
-        and getattr(source_def, "delivery", None) in (DELIVERY_OWNER_UPLOAD, DELIVERY_LOCAL_SYNC)
-    )
+    if not (isinstance(parser_cls, type) and parser_cls in BUNDLED_PARSER_CLASSES):
+        return False
+    if getattr(source_def, "delivery", None) in (DELIVERY_OWNER_UPLOAD, DELIVERY_LOCAL_SYNC):
+        return True
+    return writer_class in OWNER_WRITER_CLASSES
 
 
 def build_staging_record(
@@ -219,6 +228,8 @@ def build_staging_record(
         staging["sender_id"] = normalized_payload.get("sender_id")
     if "_metadata" in normalized_payload:
         staging["_metadata"] = normalized_payload["_metadata"]
+    if normalized_payload.get("sender_is_name") is True:
+        staging["sender_is_name"] = True
     if carry_self_flag:
         # Only a typed flag is the owner's: text such as "0" is truthy.
         # owner_user_id is never copied: a raw payload can hold a caller's claim
@@ -406,7 +417,7 @@ def canonicalize_normalized_batch(
         else:
             continue
 
-    carry_self_flag = parser_vouches_for_self_flag(source_def, parser_cls)
+    carry_self_flag = parser_vouches_for_self_flag(source_def, parser_cls, writer_class)
     staging_records = [
         build_staging_record(payload, dataset_id=dataset_id, source_id=source_id, carry_self_flag=carry_self_flag)
         for payload in payloads
@@ -442,6 +453,8 @@ def canonicalize_normalized_batch(
                         or dataset_id,
                         "sender_type": staging.get("sender_type"),
                         "sender_id": None,
+                        # Carry the parser-validated flag, as in the stored row.
+                        "is_from_self": staging.get("is_from_self") is True,
                         "ts": staging.get("ts"),
                         "content": staging.get("content"),
                         "content_rendered": None,

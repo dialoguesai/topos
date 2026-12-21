@@ -185,7 +185,8 @@ def test_cards_are_the_claims_newest_first_with_snippets_from_the_cited_records(
     assert cited["snippet"].startswith("Painted both shed doors a deep blue today.") and len(cited["snippet"]) == 400
     assert set(me) == {"check_id", "speaker", "speaker_is_owner", "source", "date", "said", "claim_text", "category",
                        "verdict", "cited", "latency_ms", "label", "note", "evidence_ok", "relevance", "dismiss_reason",
-                       "contradicted", "polarity", "kind", "check_ids", "restated", "due_at", "plan"}
+                       "contradicted", "trusted", "polarity", "kind", "check_ids", "restated", "due_at", "plan"}
+    assert me["trusted"] is False and them["trusted"] is False
     assert me["speaker_is_owner"] is True and them["speaker_is_owner"] is False
     assert me["polarity"] is None and me["kind"] is None and me["check_ids"] == []  # a row with no reading is its own group
     assert me["due_at"] is None and me["plan"] is None  # not a plan
@@ -496,7 +497,7 @@ def test_the_truth_tables_and_verified_claims_are_withheld_from_the_table_tools_
     # truth_skips and truth_lane_daily were served to any principal by the legacy table tools.
     assert {"truth_checks", "truth_labels"} <= OWNER_ONLY_TABLES and OWNER_ONLY_TABLE_PREFIXES == ("truth_",)
     truth_tables = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", "\n".join(store._DDL))
-    assert set(truth_tables) == {"truth_checks", "truth_labels", "truth_dismissals", "truth_skips", "truth_lane_daily"}
+    assert set(truth_tables) == {"truth_checks", "truth_labels", "truth_dismissals", "truth_skips", "truth_lane_daily", "truth_deferred", "truth_events", "truth_evidence_edges"}
     assert all(is_owner_only_table(t) for t in truth_tables) and is_owner_only_table("truth_anything_later")
     assert not is_owner_only_table("conversation_messages") and not is_owner_only_table("truthiness")
     assert all(store._present(node.conn, t) for t in truth_tables)
@@ -584,9 +585,11 @@ def test_a_table_from_before_step_1_gains_the_evidence_column_and_reads_without_
     node.conn.execute("DROP TABLE IF EXISTS truth_dismissals")
     node.conn.execute("DROP TABLE IF EXISTS truth_skips")
     node.conn.execute("ALTER TABLE truth_labels DROP COLUMN evidence_ok")
+    node.conn.execute("ALTER TABLE truth_checks DROP COLUMN trusted")
     node.conn.commit()
     [card] = store.claim_cards(node.conn, 10, True)["cards"]  # a read creates nothing
     assert card["evidence_ok"] is None and card["relevance"] is None
+    assert card["trusted"] is False
     assert store.weekly_stats(node.conn, 1)["weeks"][0]["dismissed"] == 0
     assert store.weekly_stats(node.conn, 1)["weeks"][0]["skipped"] == 0
     store.label_claim(node.conn, week.me, "true", evidence_ok=True)  # the first write adds what is missing
@@ -726,6 +729,8 @@ class _OwnerChat:
         from topos.query import verify_v2 as v2
 
         usage.add(1, 1)
+        if system == v2.SUPPORT_SYSTEM:
+            return {"1": {"same_actor": True, "same_event": True, "same_period": True, "extent": "full"}}
         if system in (v2.READ_SYSTEM, v2.READ_SYSTEM_WITH_OTHERS):
             return {"category": "did", "not_checkable_because": "", "claims": [
                 {"type": "did_or_made", "subject": "owner", "reported_speech": False,
@@ -752,6 +757,7 @@ def test_the_request_paths_write_nothing_even_with_labels_as_evidence_on(node, w
     assert len(_objects(node.conn)) == 2 and len(v2.owner_labels(node.conn)) == 1
     monkeypatch.setattr(v2, "LABELS_AS_EVIDENCE", True)
     monkeypatch.setattr(v2, "CONSISTENCY", True)
+    monkeypatch.setattr(v2, "TRUST_FIRST", False)  # the labelled claim is the owner's too: keep this about the label
 
     class NoRecords:  # retrieval stood in: the only evidence on offer is the owner's label
         def __init__(self, conn):
@@ -1038,9 +1044,60 @@ def test_usage_rows_go_one_at_a_time_in_answer_order(held_usage_row):
     assert [row[1] for row in _usage(held_usage_row.node.conn)] == ["first", "second"]
 
 
+def _held_to(monkeypatch, chat, check):
+    """The deadline and reader cap the engine is given for ``check`` when the owner's pick answers with ``chat``."""
+    from topos.query import verify_v2, verify_v2_models
+
+    seen = {}
+
+    async def answer(request, **kwargs):
+        seen.update(deadline_s=request.deadline_s, read_timeout_s=request.read_timeout_s, chat=kwargs.get("chat"))
+        return {"verdict": "no_evidence", "reason": "no_record_shows_it"}
+
+    monkeypatch.setattr(verify_v2, "verify_owner_claim", answer)
+    monkeypatch.setattr(verify_v2_models, "chat_for_setting", lambda *a, **k: chat)
+    assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", check)["status"] == "ok"
+    assert seen.pop("chat") is chat  # the model the wait was fitted to is the one that reads
+    return seen
+
+
+def test_a_local_model_at_the_owner_door_is_held_to_the_callers_ceiling_not_to_thirty_seconds(owner_door, monkeypatch):
+    """A local check is judged by progress (LocalChat), so the door's own cap is a ceiling the caller sets. At 30 s
+    every check on a host where one warm call to the picked model took 32 to 48 s ended ``unable``. With no reader
+    cap from the caller the reader may use the whole ceiling, as on the inbound lane; a cap the caller did set is
+    kept."""
+    from topos.query import verify_v2
+    from topos.query.verify_v2_models import LocalChat
+
+    local = LocalChat(model="some-local-model")
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 600}) == {"deadline_s": 600.0, "read_timeout_s": 600.0}
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 1800}) == {"deadline_s": 1800.0, "read_timeout_s": 1800.0}
+    assert _held_to(monkeypatch, local, {**OWNER_CHECK, "deadline_s": 600, "read_timeout_s": 45}) == {
+        "deadline_s": 600.0, "read_timeout_s": 45.0}
+    # A caller that still asks for 30 s gets 30 s: the ceiling is the caller's, the door only stopped lowering it.
+    assert _held_to(monkeypatch, local, OWNER_CHECK) == {"deadline_s": 30.0, "read_timeout_s": 30.0}
+    assert verify_v2.READ_TIMEOUT_S < 30.0
+
+
+def test_a_hosted_model_at_the_owner_door_keeps_the_thirty_second_bound_whatever_the_caller_asks(owner_door, monkeypatch):
+    """The caller cannot know which side the owner picked, so a long ceiling is accepted and then fitted: a hosted
+    check answers or gives up inside 30 s as before, and its reader cap stays inside that."""
+    from topos.query import verify_v2
+    from topos.query.verify_v2_models import HostedChat
+
+    hosted = HostedChat(model="some-hosted-model", api_key="k")
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 600}) == {
+        "deadline_s": 30.0, "read_timeout_s": verify_v2.READ_TIMEOUT_S}
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 600, "read_timeout_s": 120}) == {
+        "deadline_s": 30.0, "read_timeout_s": 30.0}
+    assert _held_to(monkeypatch, hosted, {**OWNER_CHECK, "deadline_s": 12, "read_timeout_s": 5}) == {
+        "deadline_s": 12.0, "read_timeout_s": 5.0}
+
+
 def test_an_owner_door_check_refused_invalid_or_failed_writes_no_row(owner_door):
     assert _as(Principal(CP_RELAY, "cp_relay"), "verify_claim_owner", OWNER_CHECK)["error"] == "owner_mode_required"
-    for bad in ({**OWNER_CHECK, "caller_app_id": 7}, {**OWNER_CHECK, "deadline_s": 31}, {"caller_app_id": "dev-transcripts"}):
+    for bad in ({**OWNER_CHECK, "caller_app_id": 7}, {**OWNER_CHECK, "deadline_s": 1801}, {**OWNER_CHECK, "deadline_s": 0.1},
+                {**OWNER_CHECK, "deadline_s": 60, "read_timeout_s": 61}, {"caller_app_id": "dev-transcripts"}):
         assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", bad)["error"] == "invalid_truth_request"
     owner_door.verdict["raise"] = True
     assert _as(Principal(OWNER_APP, "uds"), "verify_claim_owner", OWNER_CHECK)["error"] == "verification_unavailable"
@@ -1076,3 +1133,25 @@ def test_a_timed_out_owner_check_counts_as_a_call_with_its_outcome_unavailable(o
     today = datetime.now(timezone.utc).date()
     day = daily_measurements(owner_door.node.conn, today.isoformat(), (today + timedelta(days=1)).isoformat())["verify_claim"]["buckets"][0]
     assert day["count"] == 2 and day["outcomes"] == {"true": 0, "false": 0, "unanswerable": 1, "unavailable": 1}
+
+
+@pytest.mark.parametrize("reason", ["partial_support", "context_only"])
+def test_partial_evidence_and_context_are_not_owner_labels(node, reason):
+    add_message(node.conn, "m", CLAIM_ME, from_self=True, at=ago(hours=4))
+    add_journal(node.conn, "j", "Unrelated. " * 80 + "I painted the shed doors.", at=ago(days=1))
+    node.conn.commit()
+    partial = reason == "partial_support"
+    record = {"table": "conversation_messages", "record_id": "m", "source": "imessage", "owner": True}
+    result = {"verdict": "no_evidence", "reason": reason, "claim": {"text": CLAIM_ME},
+              "evidence": [{"ref": "journal_entries:j", "cited": partial, "role": "authored"}]}
+    store.record_check(node.conn, lane.check_row(record, result, model="local:test"))
+    card, = store.claim_cards(node.conn)["cards"]
+    assert card["label"] is None and card["trusted"] is not partial
+    assert card["partially_supported" if partial else "context_only"]
+    if partial:
+        assert "shed doors" in card["cited"][0]["snippet"]
+    else:
+        assert not card["cited"]
+    week = store.weekly_stats(node.conn)["weeks"][0]
+    assert week["backed"] == 0 and week.get("partially_supported", 0) == int(partial)
+    assert week["nothing_found"] == int(not partial)
