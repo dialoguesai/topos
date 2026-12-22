@@ -230,6 +230,11 @@ def build_staging_record(
         staging["_metadata"] = normalized_payload["_metadata"]
     if normalized_payload.get("sender_is_name") is True:
         staging["sender_is_name"] = True
+    # Where the conversation took place (parsers/voxterm_parser.py): for the conversations row only. The record
+    # handed to derivation below is built field by field and never carries it (DISCLOSURE_RULES DR-77).
+    place = normalized_payload.get("_conversation_place")
+    if isinstance(place, dict):
+        staging["_conversation_place"] = place
     if carry_self_flag:
         # Only a typed flag is the owner's: text such as "0" is truthy.
         # owner_user_id is never copied: a raw payload can hold a caller's claim

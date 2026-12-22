@@ -325,6 +325,16 @@ def _ensure_nsfw_tag_columns(conn) -> None:
     )
 
 
+def _ensure_coordinate_columns(conn) -> None:
+    """Where a conversation took place (migration ``conversations_coordinates_v1``; DISCLOSURE_RULES DR-77).
+
+    The migration adds them at startup; this covers a ``conversations`` table this writer created afterwards.
+    """
+    from ..db.migrations.conversations_coordinates_v1 import COLUMNS
+
+    _add_missing_columns(conn, CONVERSATIONS_TABLE, COLUMNS)
+
+
 def ensure_all_tables(conn) -> None:
     """Ensure both conversations and conversation_messages tables exist.
     Stage 9 column renames run at engine startup (app.py) to avoid blocking the event loop during requests.
@@ -340,6 +350,7 @@ def ensure_all_tables(conn) -> None:
     _ensure_contact_sharing_policy_column(conn)
     _ensure_event_time_column(conn)
     _ensure_nsfw_tag_columns(conn)
+    _ensure_coordinate_columns(conn)
 
 
 class ConversationsTablesManager:
@@ -386,6 +397,34 @@ class ConversationsTablesManager:
                     updated_at = excluded.updated_at
             """, (conversation_id, dataset_id, source_id or ""))
             commit_connection(self.conn)
+
+    def _set_conversation_places(
+        self,
+        places: Dict[str, Dict[str, Any]],
+        dataset_id: str,
+        source_id: str,
+    ) -> int:
+        """Store each conversation's place, exact, on its own row. Returns the rows changed.
+
+        Only a row recorded under the writing source: an app places (or clears) the conversations it writes to,
+        never a row recorded under another source. All four values None clears the place
+        (``disclosure.coordinates.place_update``). Owner-only from here on (DISCLOSURE_RULES DR-77): the columns
+        carry the names every withholding door strips.
+        """
+        from ...disclosure.coordinates import ACCURACY, LATITUDE, LONGITUDE, TAKEN_AT
+
+        changed = 0
+        with with_db_write():
+            for conversation_id, place in places.items():
+                cursor = self.conn.execute(
+                    f"UPDATE {CONVERSATIONS_TABLE} SET latitude=?, longitude=?, location_accuracy_m=?, "
+                    "location_taken_at=? WHERE conversation_id=? AND dataset_id=? AND source_id=?",
+                    (place.get(LATITUDE), place.get(LONGITUDE), place.get(ACCURACY), place.get(TAKEN_AT),
+                     conversation_id, dataset_id, source_id),
+                )
+                changed += max(0, cursor.rowcount or 0)
+            commit_connection(self.conn)
+        return changed
 
     def upsert_message_batch(
         self,
@@ -646,11 +685,15 @@ class ConversationsTablesManager:
 
         store = SQLiteCanonicalStore(self.conn)
         message_records: List[Dict[str, Any]] = []
+        #: Per message written, the place its record gave its conversation, if any (parsers/voxterm_parser.py).
+        message_places: List[Optional[Tuple[str, Dict[str, Any]]]] = []
         for rec in records:
             message_id = str(rec.get("message_id") or "")
             if not message_id:
                 continue
             conversation_id = str(rec.get("conversation_id") or rec.get("thread_id") or dataset_id)
+            place = rec.get("_conversation_place")
+            message_places.append((conversation_id, place) if isinstance(place, dict) else None)
             metadata_json = None
             if "_metadata" in rec:
                 metadata_json = json.dumps(rec["_metadata"], ensure_ascii=False)
@@ -680,6 +723,14 @@ class ConversationsTablesManager:
         if refused is not None:
             refused.update({ref.record_id: ref.refused for ref in refs if ref.refused})
         messages_created = sum(1 for ref in refs if ref.created)
+        # A place counts only from a line the store accepted: a declined write changes nothing, its place included.
+        # The batch's last word for each conversation wins (an app sends the same place on every line).
+        places: Dict[str, Dict[str, Any]] = {}
+        for ref, entry in zip(refs, message_places):
+            if entry is not None and not ref.refused:
+                places[entry[0]] = entry[1]
+        if places:
+            self._set_conversation_places(places, dataset_id, source_id)
         logger.debug(
             "[PIPELINE:CONVERSATIONS] Wrote %d messages to %s (%d new), %d conversation rows",
             len(records),
